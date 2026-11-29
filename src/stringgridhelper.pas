@@ -1276,6 +1276,14 @@ var
   CellText: string = '';
   IsEditorCell: boolean = False;
   LogicalWidth: integer = 0;
+  SingleLineHeight: integer = 0;
+  EmptyTextHeight: integer = 0;
+  Padding: integer = 0;
+  InnerGap: integer = 0;
+  MinCellWidth: integer = 0;
+  HScrollHeight: integer = 0;
+  CanvasHandle: HDC = 0;
+  HasLineBreak: boolean = False;
 begin
   // Ensure the grid widget is alive and has a valid canvas handle
   Self.HandleNeeded;
@@ -1301,81 +1309,134 @@ begin
       EndRow := Self.RowCount - 1;
     end;
 
-    for Row := StartRow to EndRow do
-    begin
-      MaxH := Self.DefaultRowHeight;
+    // Hoist loop-invariant lookups out of the inner cell loop
+    CanvasHandle := Self.Canvas.Handle;
+    Padding := Self.Scale96ToForm(8);
+    InnerGap := Self.Scale96ToForm(4);
+    MinCellWidth := Self.Scale96ToForm(10);
+    HScrollHeight := GetSystemMetrics(SM_CYHSCROLL);
 
-      for Col := 0 to Self.ColCount - 1 do
+    // Measure constant heights once so single-line cells can skip DrawText
+    R := Rect(0, 0, 32767, 0);
+    DrawText(CanvasHandle, PChar('Wg'), 2, R, DT_CALCRECT);
+    SingleLineHeight := R.Bottom - R.Top;
+
+    R := Rect(0, 0, 32767, 0);
+    DrawText(CanvasHandle, PChar(''), 0, R, DT_CALCRECT);
+    EmptyTextHeight := R.Bottom - R.Top;
+
+    // Suppress per-row repaints and scrollbar updates while heights change
+    Self.BeginUpdate;
+    try
+      for Row := StartRow to EndRow do
       begin
-        // Calculate usable text width inside the cell
-        ColTextWidth := Self.ColWidths[Col] - 2 * Self.GridLineWidth - Self.Scale96ToForm(4);
-        if ColTextWidth < Self.Scale96ToForm(10) then
-          Continue;
+        MaxH := Self.DefaultRowHeight;
 
-        // Use the live editor text for the cell being edited, otherwise
-        // fall back to the committed cell value, so both paths measure
-        // through the same DrawText call below
-        IsEditorCell := Self.EditorMode and (Col = Self.Col) and (Row = Self.Row);
-        if IsEditorCell then
-          CellText := AEditorText
-        else
-          CellText := Self.Cells[Col, Row];
-
-        {$IFDEF UNIX}
-        CellText := StringReplace(CellText, sLineBreak, sLineBreak + ' ', [rfReplaceAll]);
-        {$ENDIF}
-
-        // Editor content is measured in the editor's logical 1x space and
-        // then scaled back by AEditorZoom, so a non-default ZoomFactor keeps
-        // the row tall enough for the enlarged text
-        if IsEditorCell then
+        for Col := 0 to Self.ColCount - 1 do
         begin
-          if AWordWrap then
+          // Calculate usable text width inside the cell
+          ColTextWidth := Self.ColWidths[Col] - 2 * Self.GridLineWidth - InnerGap;
+          if ColTextWidth < MinCellWidth then
+            Continue;
+
+          // Use the live editor text for the cell being edited, otherwise
+          // fall back to the committed cell value, so both paths measure
+          // through the same DrawText call below
+          IsEditorCell := Self.EditorMode and (Col = Self.Col) and (Row = Self.Row);
+          if IsEditorCell then
+            CellText := AEditorText
+          else
+            CellText := Self.Cells[Col, Row];
+
+          {$IFDEF UNIX}
+          CellText := StringReplace(CellText, sLineBreak, sLineBreak + ' ', [rfReplaceAll]);
+          {$ENDIF}
+
+          // Single-line cells without wrapping always produce a fixed height,
+          // so the expensive DrawText call can be skipped for them
+          if not AWordWrap then
           begin
-            LogicalWidth := Round((ColTextWidth - GetSystemMetrics(SM_CXVSCROLL)) / AEditorZoom);
-            if LogicalWidth < 10 then
-              LogicalWidth := ColTextWidth;
-            R := Rect(0, 0, LogicalWidth, 0);
+            HasLineBreak := (Pos(#13, CellText) > 0) or (Pos(#10, CellText) > 0);
+            if not HasLineBreak then
+            begin
+              if CellText = '' then
+                H := EmptyTextHeight
+              else
+                H := SingleLineHeight;
+
+              // Scale the logical editor height back to physical pixels
+              if IsEditorCell then
+                H := Ceil(H * AEditorZoom);
+
+              H := H + Padding;
+
+              // Reserve room for the horizontal scrollbar the editor shows when
+              // wrapping is disabled, so the editor never clips its own content
+              if IsEditorCell then
+                H := H + HScrollHeight;
+
+              if H > MaxH then
+                MaxH := H;
+              Continue;
+            end;
+          end;
+
+          // Editor content is measured in the editor's logical 1x space and
+          // then scaled back by AEditorZoom, so a non-default ZoomFactor keeps
+          // the row tall enough for the enlarged text
+          if IsEditorCell then
+          begin
+            if AWordWrap then
+            begin
+              LogicalWidth := Round((ColTextWidth - GetSystemMetrics(SM_CXVSCROLL)) / AEditorZoom);
+              if LogicalWidth < 10 then
+                LogicalWidth := ColTextWidth;
+              R := Rect(0, 0, LogicalWidth, 0);
+            end
+            else
+              R := Rect(0, 0, 32767, 0);
           end
           else
-            R := Rect(0, 0, 32767, 0);
-        end
-        else
-          R := Rect(0, 0, ColTextWidth, 0);
+            R := Rect(0, 0, ColTextWidth, 0);
 
-        if AWordWrap then
-          Flags := DT_WORDBREAK or DT_CALCRECT
-        else
-          Flags := DT_CALCRECT;
+          if AWordWrap then
+            Flags := DT_WORDBREAK or DT_CALCRECT
+          else
+            Flags := DT_CALCRECT;
 
-        DrawText(Self.Canvas.Handle,
-          PChar(CellText),
-          Length(CellText),
-          R,
-          Flags);
+          DrawText(CanvasHandle,
+            PChar(CellText),
+            Length(CellText),
+            R,
+            Flags);
 
-        H := R.Bottom - R.Top;
+          H := R.Bottom - R.Top;
 
-        // Scale the logical editor height back to physical pixels
-        if IsEditorCell then
-          H := Ceil(H * AEditorZoom);
+          // Scale the logical editor height back to physical pixels
+          if IsEditorCell then
+            H := Ceil(H * AEditorZoom);
 
-        H := H + Self.Scale96ToForm(8);   // vertical padding
+          H := H + Padding;   // vertical padding
 
-        // Reserve room for the horizontal scrollbar the editor shows when
-        // wrapping is disabled, so the editor never clips its own content
-        if IsEditorCell and not AWordWrap then
-          H := H + GetSystemMetrics(SM_CYHSCROLL);
+          // Reserve room for the horizontal scrollbar the editor shows when
+          // wrapping is disabled, so the editor never clips its own content
+          if IsEditorCell and not AWordWrap then
+            H := H + HScrollHeight;
 
-        if H > MaxH then
-          MaxH := H;
+          if H > MaxH then
+            MaxH := H;
+        end;
+
+        // Clamp the row height so it never exceeds the grid visible area
+        if MaxH > AMaxRowHeight then
+          MaxH := AMaxRowHeight;
+
+        // Skip redundant updates that would trigger extra invalidation work
+        if Self.RowHeights[Row] <> MaxH then
+          Self.RowHeights[Row] := MaxH;
       end;
-
-      // Clamp the row height so it never exceeds the grid visible area
-      if MaxH > AMaxRowHeight then
-        MaxH := AMaxRowHeight;
-
-      Self.RowHeights[Row] := MaxH;
+    finally
+      Self.EndUpdate;
     end;
 
   finally
