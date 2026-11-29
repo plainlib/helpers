@@ -1284,6 +1284,10 @@ var
   HScrollHeight: integer = 0;
   CanvasHandle: HDC = 0;
   HasLineBreak: boolean = False;
+  MaxLines: integer = 0;
+  MinCharWidth: integer = 0;
+  PrefixLen: integer = 0;
+  PrefixR: TRect = (Left: 0; Top: 0; Right: 0; Bottom: 0);
 begin
   // Ensure the grid widget is alive and has a valid canvas handle
   Self.HandleNeeded;
@@ -1324,6 +1328,19 @@ begin
     R := Rect(0, 0, 32767, 0);
     DrawText(CanvasHandle, PChar(''), 0, R, DT_CALCRECT);
     EmptyTextHeight := R.Bottom - R.Top;
+
+    // Estimate how many text lines fit into AMaxRowHeight; a longer prefix
+    // cannot shrink the resulting row below AMaxRowHeight, so it can be
+    // clamped without measuring the whole (potentially huge) cell text
+    MaxLines := (AMaxRowHeight - Padding) div SingleLineHeight;
+    if MaxLines < 1 then
+      MaxLines := 1;
+
+    // Use the narrowest glyph as a lower bound for the character width;
+    // CharsPerLine is then overestimated, which makes PrefixLen safely long
+    MinCharWidth := Self.Canvas.TextWidth('i');
+    if MinCharWidth < 1 then
+      MinCharWidth := 1;
 
     // Suppress per-row repaints and scrollbar updates while heights change
     Self.BeginUpdate;
@@ -1378,6 +1395,32 @@ begin
               if H > MaxH then
                 MaxH := H;
               Continue;
+            end;
+          end;
+
+          // Long committed text that cannot fit even in AMaxRowHeight: measure
+          // only a prefix guaranteed to overflow, then clamp to AMaxRowHeight.
+          // The prefix is computed in bytes with a 2x factor so that multibyte
+          // UTF-8 text still spans enough source lines; overestimating the
+          // prefix is safe because a longer prefix cannot yield a smaller row
+          if not IsEditorCell then
+          begin
+            PrefixLen := 2 * (MaxLines + 1) * (ColTextWidth div MinCharWidth);
+            if (PrefixLen > 0) and (PrefixLen < Length(CellText)) then
+            begin
+              PrefixR := Rect(0, 0, ColTextWidth, 0);
+              if AWordWrap then
+                DrawText(CanvasHandle, PChar(CellText), PrefixLen, PrefixR, DT_WORDBREAK or DT_CALCRECT)
+              else
+                DrawText(CanvasHandle, PChar(CellText), PrefixLen, PrefixR, DT_CALCRECT);
+
+              if PrefixR.Bottom - PrefixR.Top + Padding >= AMaxRowHeight then
+              begin
+                // Even a truncated prefix overflows; the whole text cannot
+                // fit, so set the cap directly and move on to the next row
+                MaxH := AMaxRowHeight;
+                Break;
+              end;
             end;
           end;
 
