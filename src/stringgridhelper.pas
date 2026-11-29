@@ -397,6 +397,9 @@ procedure TStringGridHelper.DrawHighlightedText(ACanvas: TCanvas; ARect: TRect; 
   const AText, AFilterText: string; AHintText: string = string.Empty; AWordWrap: boolean = False;
   AShowLineBreaks: boolean = False; ABiDiRightToLeft: boolean = False; AVerticalCenter: boolean = False;
   AHorizontalCenter: boolean = False);
+const
+  // Extra lines to build beyond the visible cell extent
+  ExtraBuildLines = 2;
 type
   TTextRange = record
     StartPos: integer;
@@ -438,50 +441,65 @@ var
   Symbol: string;
   SymbolWidth: integer;
 
+  // Early termination state for texts that do not fit into the cell
+  MaxBuildLines: integer;
+  WorkCharLimit: integer;
+  LinesBuilt: integer;
+  CurBuildLineWidth: integer;
+  TextTruncated: boolean;
+  StopBuilding: boolean;
+
   // Dedicated variables for the last line's extent (used by the hint)
   LastLineStartX: integer;   // left edge of the last drawn line
   LastLineEndX: integer;     // right edge of the last drawn line
   HintRect: TRect;
   LineStartX, LineEndX: integer;  // still used inside DrawLine for each line
 
-// Build text ranges for highlighting matches
-  procedure BuildTextRanges;
+// Build text ranges for highlighting matches within the given text limit
+  procedure BuildTextRanges(TextLimit: integer);
   var
     LowerText, LowerFilter: string;
     CurrentPos, MatchPos: integer;
     Range: PTextRange;
   begin
-    if (AFilterText = '') and (AText = '') then
+    if (TextLimit <= 0) or (Length(AText) = 0) then
       Exit;
 
-    if (AFilterText = '') then
+    if TextLimit > Length(AText) then
+      TextLimit := Length(AText);
+
+    // Avoid splitting a UTF-8 code point, which would break UTF8LowerCase
+    if (TextLimit > 0) and (TextLimit < Length(AText)) then
+    begin
+      while (TextLimit > 0) and (Ord(AText[TextLimit + 1]) >= $80) and (Ord(AText[TextLimit + 1]) <= $BF) do
+        Dec(TextLimit);
+    end;
+
+    if AFilterText = '' then
     begin
       New(Range);
       Range^.StartPos := 1;
-      Range^.EndPos := Length(AText);
+      Range^.EndPos := TextLimit;
       Range^.IsMatch := False;
       TextRanges.Add(Range);
       Exit;
     end;
 
-    if (AText = '') then
-      Exit;
-
-    LowerText := UTF8LowerCase(AText);
+    LowerText := UTF8LowerCase(Copy(AText, 1, TextLimit));
     LowerFilter := UTF8LowerCase(AFilterText);
     CurrentPos := 1;
 
-    while CurrentPos <= Length(AText) do
+    while CurrentPos <= TextLimit do
     begin
       MatchPos := Pos(LowerFilter, LowerText, CurrentPos);
 
-      if MatchPos = 0 then
+      if (MatchPos = 0) or (MatchPos + Length(AFilterText) - 1 > TextLimit) then
       begin
-        if CurrentPos <= Length(AText) then
+        if CurrentPos <= TextLimit then
         begin
           New(Range);
           Range^.StartPos := CurrentPos;
-          Range^.EndPos := Length(AText);
+          Range^.EndPos := TextLimit;
           Range^.IsMatch := False;
           TextRanges.Add(Range);
         end;
@@ -507,6 +525,23 @@ var
         CurrentPos := MatchPos + Length(AFilterText);
       end;
     end;
+  end;
+
+  // Update the approximate line counter after adding a word
+  procedure TrackBuiltWord(W: integer; AIsLineBreak: boolean);
+  begin
+    if AIsLineBreak then
+    begin
+      Inc(LinesBuilt);
+      CurBuildLineWidth := 0;
+    end
+    else if AWordWrap and (CurBuildLineWidth > 0) and (CurBuildLineWidth + W > ARect.Width) then
+    begin
+      Inc(LinesBuilt);
+      CurBuildLineWidth := W;
+    end
+    else
+      CurBuildLineWidth := CurBuildLineWidth + W;
   end;
 
   // Draw a complete line (used for both word‑wrap and explicit‑break lines)
@@ -675,8 +710,31 @@ begin
     else
       SavedHintColor := Colors.Hint;
 
+    TextTruncated := False;
+    StopBuilding := False;
+    LinesBuilt := 1;
+    CurBuildLineWidth := 0;
+    LastLineStartX := ARect.Left;
+    LastLineEndX := ARect.Left;
+
     try
-      BuildTextRanges;
+      // Compute cell capacity and a rough character limit before scanning text
+      LineHeight := ACanvas.TextHeight('Wg');
+      if LineHeight <= 0 then
+        LineHeight := 1;
+
+      MaxBuildLines := ARect.Height div LineHeight + ExtraBuildLines;
+      if MaxBuildLines < 1 then
+        MaxBuildLines := 1;
+
+      // Over-estimate of how many chars can fit; the 2x margin covers narrow glyphs
+      WorkCharLimit := (ARect.Width div 3 + 1) * MaxBuildLines * 2 + 128;
+      if WorkCharLimit < 1024 then
+        WorkCharLimit := 1024;
+      if WorkCharLimit > Length(AText) then
+        WorkCharLimit := Length(AText);
+
+      BuildTextRanges(WorkCharLimit);
 
       if TextRanges.Count = 0 then
       begin
@@ -701,12 +759,16 @@ begin
         Exit;
       end;
 
-      LineHeight := ACanvas.TextHeight('Wg');
-
       // Build the word list with their widths and match status
       SetLength(LineWords, 0);
       for I := 0 to TextRanges.Count - 1 do
       begin
+        if LinesBuilt > MaxBuildLines then
+        begin
+          TextTruncated := True;
+          Break;
+        end;
+
         Range := PTextRange(TextRanges[I]);
         Fragment := Copy(AText, Range^.StartPos, Range^.EndPos - Range^.StartPos + 1);
 
@@ -760,13 +822,25 @@ begin
                 LineWords[High(LineWords)].word := TempBuf;
                 LineWords[High(LineWords)].Width := TempWidth;
                 LineWords[High(LineWords)].IsMatch := Range^.IsMatch;
+                TrackBuiltWord(TempWidth, False);
                 TempBuf := '';
                 TempWidth := 0;
+                if LinesBuilt > MaxBuildLines then
+                begin
+                  StopBuilding := True;
+                  Break;
+                end;
               end;
 
               TempBuf := TempBuf + Symbol;
               TempWidth := TempWidth + SymbolWidth;
               Inc(TempPos, CharLen);
+            end;
+
+            if StopBuilding then
+            begin
+              TextTruncated := True;
+              Break;
             end;
 
             if TempBuf <> '' then
@@ -775,6 +849,7 @@ begin
               LineWords[High(LineWords)].word := TempBuf;
               LineWords[High(LineWords)].Width := TempWidth;
               LineWords[High(LineWords)].IsMatch := Range^.IsMatch;
+              TrackBuiltWord(TempWidth, False);
             end;
           end
           else
@@ -783,10 +858,21 @@ begin
             LineWords[High(LineWords)].word := CurrentWord;
             LineWords[High(LineWords)].Width := WordWidth;
             LineWords[High(LineWords)].IsMatch := Range^.IsMatch;
+            TrackBuiltWord(WordWidth, (Fragment[WordStart] = #10) or (Fragment[WordStart] = #13));
+          end;
+
+          if LinesBuilt > MaxBuildLines then
+          begin
+            StopBuilding := True;
+            TextTruncated := True;
+            Break;
           end;
 
           WordStart := WordEnd + 1;
         end;
+
+        if StopBuilding then
+          Break;
       end;
 
       if Length(LineWords) = 0 then
@@ -816,9 +902,9 @@ begin
       LineWidth := 0;
 
       // Vertical centering needs a pre-pass to know how many lines the text
-      // will occupy; skip the whole pass when the caller does not center so
-      // non-centering calls pay no extra cost compared to before
-      if AVerticalCenter then
+      // will occupy; skip it when the text is truncated because overflow
+      // already falls back to top alignment
+      if AVerticalCenter and not TextTruncated then
       begin
         LineCount := 1;
         for I := 0 to High(LineWords) do
