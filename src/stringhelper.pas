@@ -245,7 +245,7 @@ type
     function EqualNormalized(const AValue: string): boolean;
   end;
 
-{ String Ex Methods }
+  { String Ex Methods }
 
 // Searches backwards for SubStr in S starting at Offset; returns 1-based position or 0 if not found.
 function PosExReverse(const SubStr, S: unicodestring; Offset: SizeInt = -1): SizeInt;
@@ -1596,13 +1596,12 @@ end;
 function TStringHelperEx.NormalizeTerminalText: string;
 var
   I, L, SrcLen, DstPos: SizeInt;
-  Code: Cardinal;
+  Code: cardinal;
   Replacement: string;
   Buffer: rawbytestring = '';
   Changed, Handled: boolean;
 
-  function ReadCodePoint(AIndex: SizeInt; out ACode: Cardinal;
-    out ACount: SizeInt): boolean;
+  function ReadCodePoint(AIndex: SizeInt; out ACode: cardinal; out ACount: SizeInt): boolean;
   var
     B1, B2, B3, B4: byte;
   begin
@@ -1696,26 +1695,21 @@ var
       2:
         ACode := ((B1 and $1F) shl 6) or (B2 and $3F);
       3:
-        ACode := ((B1 and $0F) shl 12) or
-          ((B2 and $3F) shl 6) or (B3 and $3F);
+        ACode := ((B1 and $0F) shl 12) or ((B2 and $3F) shl 6) or (B3 and $3F);
       4:
-        ACode := ((B1 and $07) shl 18) or
-          ((B2 and $3F) shl 12) or
-          ((B3 and $3F) shl 6) or (B4 and $3F);
+        ACode := ((B1 and $07) shl 18) or ((B2 and $3F) shl 12) or ((B3 and $3F) shl 6) or (B4 and $3F);
     end;
 
     Result := True;
   end;
 
-  function IsControlCode(ACode: Cardinal): boolean;
+  function IsControlCode(ACode: cardinal): boolean;
   begin
     Result :=
-      ((ACode < $20) and not (ACode in [$09, $0A, $0D])) or
-      ((ACode >= $7F) and (ACode <= $9F));
+      ((ACode < $20) and not (ACode in [$09, $0A, $0D])) or ((ACode >= $7F) and (ACode <= $9F));
   end;
 
-  function GetReplacement(ACode: Cardinal;
-    out AReplacement: string): boolean;
+  function GetReplacement(ACode: cardinal; out AReplacement: string): boolean;
   begin
     Result := True;
     AReplacement := string.Empty;
@@ -1798,6 +1792,78 @@ var
     end;
   end;
 
+  function ReadAnsiSequence(AIndex: SizeInt; out ACount: SizeInt): boolean;
+  var
+    J: SizeInt;
+    C: byte;
+  begin
+    Result := False;
+    ACount := 0;
+
+    if (AIndex + 1 > L) or (Ord(Self[AIndex]) <> $1B) then
+      Exit;
+
+    C := Ord(Self[AIndex + 1]);
+
+    // CSI sequences: ESC [ ... final byte
+    if C = Ord('[') then
+    begin
+      J := AIndex + 2;
+
+      while J <= L do
+      begin
+        C := Ord(Self[J]);
+
+        if (C >= $40) and (C <= $7E) then
+        begin
+          ACount := J - AIndex + 1;
+          Exit(True);
+        end;
+
+        if (C < $20) or (C > $3F) then
+          Exit;
+
+        Inc(J);
+      end;
+
+      Exit;
+    end;
+
+    // OSC sequences: ESC ] ... BEL or ESC \
+    if C = Ord(']') then
+    begin
+      J := AIndex + 2;
+
+      while J <= L do
+      begin
+        C := Ord(Self[J]);
+
+        if C = $07 then
+        begin
+          ACount := J - AIndex + 1;
+          Exit(True);
+        end;
+
+        if (C = $1B) and (J < L) and (Self[J + 1] = '\') then
+        begin
+          ACount := J - AIndex + 2;
+          Exit(True);
+        end;
+
+        Inc(J);
+      end;
+
+      Exit;
+    end;
+
+    // Other two-character escape sequences
+    if C in [$40..$5F, $60..$7E] then
+    begin
+      ACount := 2;
+      Exit(True);
+    end;
+  end;
+
 begin
   Result := Self;
   L := System.Length(Self);
@@ -1811,6 +1877,12 @@ begin
 
   while I <= L do
   begin
+    if ReadAnsiSequence(I, SrcLen) then
+    begin
+      Inc(I, SrcLen);
+      Continue;
+    end;
+
     if not ReadCodePoint(I, Code, SrcLen) then
     begin
       Changed := True;
@@ -1845,6 +1917,15 @@ begin
 
   while I <= L do
   begin
+    // Preserve ANSI escape sequences unchanged
+    if ReadAnsiSequence(I, SrcLen) then
+    begin
+      Move(Self[I], Buffer[DstPos], SrcLen);
+      Inc(DstPos, SrcLen);
+      Inc(I, SrcLen);
+      Continue;
+    end;
+
     if not ReadCodePoint(I, Code, SrcLen) then
     begin
       // Skip invalid UTF-8 bytes
