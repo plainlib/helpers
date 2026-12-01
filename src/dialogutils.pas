@@ -13,7 +13,8 @@ uses
   Graphics,
   Classes,
   Grids,
-  ValEdit;
+  ValEdit,
+  ExtCtrls;
 
 type
   // Options that control the behavior of the combo dialog
@@ -163,6 +164,199 @@ begin
       Result[SelCount] := FSourceValues[I];
       Inc(SelCount);
     end;
+end;
+
+{%EndRegion}
+
+{%Region -fold TValueListEditorHelper}
+
+type
+  { Filters value rows and scales column widths proportionally with the editor. }
+  TValueListEditorHelper = class
+  private
+    FFilterEdit: TEdit;
+    FValueEditor: TValueListEditor;
+    FSource: TStringList;
+    FVisibleToSource: array of integer;
+    FRequestedCol0Width: integer;
+    FNameColRatio: double;
+    FInitialRatioSet: boolean;
+    FUpdating: boolean;
+    procedure FilterChange(Sender: TObject);
+    procedure FormResize(Sender: TObject);
+    procedure EditorMouseUp(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: integer);
+    procedure RebuildFilteredList;
+    procedure ApplyColumnRatios;
+  public
+    constructor Create(AFilterEdit: TEdit; AValueEditor: TValueListEditor; ASource: TStrings; ARequestedCol0Width: integer);
+    destructor Destroy; override;
+    function CollectValues: TStringList;
+  end;
+
+constructor TValueListEditorHelper.Create(AFilterEdit: TEdit; AValueEditor: TValueListEditor; ASource: TStrings;
+  ARequestedCol0Width: integer);
+var
+  I: integer = 0;
+begin
+  inherited Create;
+  FFilterEdit := AFilterEdit;
+  FValueEditor := AValueEditor;
+  FSource := TStringList.Create;
+  FSource.NameValueSeparator := '=';
+  FSource.Assign(ASource);
+  // Map each visible row to the matching source row 1:1 initially
+  SetLength(FVisibleToSource, FValueEditor.Strings.Count);
+  for I := 0 to High(FVisibleToSource) do
+    FVisibleToSource[I] := I;
+  FRequestedCol0Width := ARequestedCol0Width;
+  FNameColRatio := 0.4;
+  FInitialRatioSet := False;
+  FUpdating := False;
+  FFilterEdit.OnChange := @FilterChange;
+  FValueEditor.OnMouseUp := @EditorMouseUp;
+  ApplyColumnRatios;
+end;
+
+destructor TValueListEditorHelper.Destroy;
+begin
+  FFilterEdit.OnChange := nil;
+  FValueEditor.OnMouseUp := nil;
+  FSource.Free;
+  inherited Destroy;
+end;
+
+procedure TValueListEditorHelper.ApplyColumnRatios;
+var
+  Available: integer = 0;
+begin
+  if FUpdating then
+    Exit;
+  // Skip while the user is actively dragging a column splitter
+  if GetCaptureControl = FValueEditor then
+    Exit;
+
+  Available := FValueEditor.ClientWidth - FValueEditor.ColCount * FValueEditor.GridLineWidth;
+  if Available <= 0 then
+    Exit;
+
+  // Calculate the initial ratio using the requested name column width
+  if not FInitialRatioSet then
+  begin
+    if (FRequestedCol0Width > 0) and (Available >= FRequestedCol0Width * 2) then
+      FNameColRatio := FRequestedCol0Width / Available
+    else
+      FNameColRatio := 0.4;
+    FInitialRatioSet := True;
+  end;
+
+  // Clamp so both columns stay visible
+  if FNameColRatio < 0.05 then
+    FNameColRatio := 0.05;
+  if FNameColRatio > 0.95 then
+    FNameColRatio := 0.95;
+
+  FUpdating := True;
+  try
+    FValueEditor.ColWidths[0] := Round(Available * FNameColRatio);
+    FValueEditor.ColWidths[1] := Available - FValueEditor.ColWidths[0];
+  finally
+    FUpdating := False;
+  end;
+end;
+
+procedure TValueListEditorHelper.FormResize(Sender: TObject);
+begin
+  ApplyColumnRatios;
+end;
+
+procedure TValueListEditorHelper.EditorMouseUp(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: integer);
+var
+  Total: integer = 0;
+  NewRatio: double = 0.0;
+begin
+  // Capture the new proportions once the user finished resizing a column
+  Total := FValueEditor.ColWidths[0] + FValueEditor.ColWidths[1];
+  if Total <= 0 then
+    Exit;
+  NewRatio := FValueEditor.ColWidths[0] / Total;
+  if Abs(NewRatio - FNameColRatio) > 0.001 then
+  begin
+    FNameColRatio := NewRatio;
+    FInitialRatioSet := True;
+  end;
+end;
+
+procedure TValueListEditorHelper.FilterChange(Sender: TObject);
+var
+  I: integer = 0;
+begin
+  // Save current visible edits before rebuilding the list
+  for I := 0 to FValueEditor.Strings.Count - 1 do
+    if I <= High(FVisibleToSource) then
+      FSource[FVisibleToSource[I]] := FValueEditor.Strings[I];
+  RebuildFilteredList;
+end;
+
+procedure TValueListEditorHelper.RebuildFilteredList;
+var
+  SearchText: string = string.Empty;
+  I: integer = 0;
+  VisibleCount: integer = 0;
+  SourceIndex: integer = 0;
+begin
+  // Finish editing before changing the underlying list
+  if FValueEditor.EditorMode then
+    FValueEditor.EditorMode := False;
+
+  // Preserve changes made in the currently visible rows
+  for I := 0 to High(FVisibleToSource) do
+  begin
+    if I >= FValueEditor.Strings.Count then
+      Break;
+
+    SourceIndex := FVisibleToSource[I];
+    if (SourceIndex >= 0) and (SourceIndex < FSource.Count) then
+      FSource[SourceIndex] := FValueEditor.Strings[I];
+  end;
+
+  // Move away from the current row before rebuilding the list
+  if FValueEditor.RowCount > FValueEditor.FixedRows then
+    FValueEditor.Row := FValueEditor.FixedRows;
+
+  SearchText := LowerCase(Trim(FFilterEdit.Text));
+  FValueEditor.Strings.BeginUpdate;
+  try
+    FValueEditor.Strings.Clear;
+    SetLength(FVisibleToSource, 0);
+    VisibleCount := 0;
+
+    // A row matches when the search text occurs in either column
+    for I := 0 to FSource.Count - 1 do
+    begin
+      if (SearchText = string.Empty) or (Pos(SearchText, LowerCase(FSource[I])) > 0) then
+      begin
+        SetLength(FVisibleToSource, VisibleCount + 1);
+        FValueEditor.Strings.Add(FSource[I]);
+        FVisibleToSource[VisibleCount] := I;
+        Inc(VisibleCount);
+      end;
+    end;
+  finally
+    FValueEditor.Strings.EndUpdate;
+  end;
+end;
+
+function TValueListEditorHelper.CollectValues: TStringList;
+var
+  I: integer = 0;
+begin
+  // Sync pending UI edits before returning the full source list
+  for I := 0 to FValueEditor.Strings.Count - 1 do
+    if I <= High(FVisibleToSource) then
+      FSource[FVisibleToSource[I]] := FValueEditor.Strings[I];
+  Result := TStringList.Create;
+  Result.NameValueSeparator := '=';
+  Result.Assign(FSource);
 end;
 
 {%EndRegion}
@@ -473,7 +667,9 @@ class function TDialogUtils.StringListQueryLite(const ACaption: string; AValues:
   AlternateColor: TColor = clNone): TStringList;
 var
   InputForm: TForm = nil;
+  FilterEdit: TEdit = nil;
   ValueEditor: TValueListEditor = nil;
+  EditorHelper: TValueListEditorHelper = nil;
   BtnOK: TButton = nil;
   BtnCancel: TButton = nil;
 begin
@@ -493,17 +689,36 @@ begin
     InputForm.Position := poScreenCenter;
     InputForm.BorderStyle := bsSizeable;
     InputForm.Width := AWidth;
-    InputForm.ClientHeight := AHeight;
 
     // Keep the dialog usable when resized
     InputForm.Constraints.MinWidth := InputForm.Scale96ToForm(350);
     InputForm.Constraints.MinHeight := InputForm.Scale96ToForm(200);
 
-    // Create the value editor
+    // Create the filter edit docked at the top of the form
+    FilterEdit := TEdit.Create(InputForm);
+    FilterEdit.Parent := InputForm;
+    FilterEdit.Align := alTop;
+    FilterEdit.TextHint := 'Filter...';
+    FilterEdit.BorderSpacing.Left := InputForm.Scale96ToForm(12);
+    FilterEdit.BorderSpacing.Right := InputForm.Scale96ToForm(12);
+    FilterEdit.BorderSpacing.Top := InputForm.Scale96ToForm(12);
+    FilterEdit.BorderSpacing.Bottom := InputForm.Scale96ToForm(6);
+    FilterEdit.TabOrder := 0;
+
+    // Reserve extra client height for the filter edit area
+    InputForm.ClientHeight := AHeight + FilterEdit.Height + FilterEdit.BorderSpacing.Top + FilterEdit.BorderSpacing.Bottom;
+
+    // Create the value editor filling the remaining space
     ValueEditor := TValueListEditor.Create(InputForm);
     ValueEditor.Parent := InputForm;
     ValueEditor.Align := alClient;
-    ValueEditor.BorderSpacing.Around := InputForm.Scale96ToForm(12);
+    ValueEditor.BorderSpacing.Left := InputForm.Scale96ToForm(12);
+    ValueEditor.BorderSpacing.Right := InputForm.Scale96ToForm(12);
+    ValueEditor.BorderSpacing.Top := 0;
+    ValueEditor.TabOrder := 1;
+
+    // Let the helper manage column widths instead of auto-filling the last column
+    ValueEditor.AutoFillColumns := True;
 
     if GridLineColor <> clNone then
       ValueEditor.GridLineColor := GridLineColor;
@@ -528,6 +743,10 @@ begin
       ValueEditor.Options := ValueEditor.Options - [goEditing];
       ValueEditor.KeyOptions := [];
     end;
+
+    // Attach the helper that filters rows and keeps column ratios in sync
+    EditorHelper := TValueListEditorHelper.Create(FilterEdit, ValueEditor, AValues, ANameColumnWidth);
+    InputForm.OnResize := @EditorHelper.FormResize;
 
     // Create the OK button
     BtnOK := TButton.Create(InputForm);
@@ -571,11 +790,9 @@ begin
     ValueEditor.BorderSpacing.Bottom := InputForm.Scale96ToForm(12) + BtnOK.Height + InputForm.Scale96ToForm(12);
 
     if InputForm.ShowModal = mrOk then
-    begin
-      Result := TStringList.Create;
-      Result.Assign(ValueEditor.Strings);
-    end;
+      Result := EditorHelper.CollectValues;
   finally
+    EditorHelper.Free;
     InputForm.Free;
   end;
 end;
