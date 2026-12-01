@@ -751,10 +751,7 @@ begin
     // Create the OK button
     BtnOK := TButton.Create(InputForm);
     BtnOK.Parent := InputForm;
-    if AReadOnly then
-      BtnOK.Caption := 'Close'
-    else
-      BtnOK.Caption := 'OK';
+    BtnOK.Caption := 'OK';
     BtnOK.ModalResult := mrOk;
     BtnOK.Cancel := AReadOnly;
     BtnOK.Default := True;
@@ -770,21 +767,23 @@ begin
       BtnCancel.Caption := 'Cancel';
       BtnCancel.ModalResult := mrCancel;
       BtnCancel.Cancel := True;
-      BtnCancel.Default := True;
+      BtnCancel.Default := False;
       BtnCancel.Width := InputForm.Scale96ToForm(75);
       BtnCancel.Height := InputForm.Scale96ToForm(25);
       BtnCancel.Anchors := [akRight, akBottom];
     end;
 
     // Position buttons at the bottom-right corner
-    BtnOK.Left := InputForm.ClientWidth - BtnOK.Width - InputForm.Scale96ToForm(12);
     BtnOK.Top := InputForm.ClientHeight - BtnOK.Height - InputForm.Scale96ToForm(12);
 
     if BtnCancel <> nil then
     begin
-      BtnCancel.Left := BtnOK.Left - BtnCancel.Width - InputForm.Scale96ToForm(6);
+      BtnCancel.Left := InputForm.ClientWidth - BtnCancel.Width - InputForm.Scale96ToForm(12);
       BtnCancel.Top := BtnOK.Top;
-    end;
+      BtnOK.Left := BtnCancel.Left - BtnOK.Width - InputForm.Scale96ToForm(6);
+    end
+    else
+      BtnOK.Left := InputForm.ClientWidth - BtnOK.Width - InputForm.Scale96ToForm(12);
 
     // Reserve space for the buttons
     ValueEditor.BorderSpacing.Bottom := InputForm.Scale96ToForm(12) + BtnOK.Height + InputForm.Scale96ToForm(12);
