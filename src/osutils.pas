@@ -155,6 +155,12 @@ type
 
     // Enables or disables the application autostart registry entry
     class procedure RegAutoStart(const AEnable: boolean; const AppName, OldAppName: string);
+
+    // Returns path relative to ARoot for display, or full path when outside root
+    class function RelativeToRoot(const ARoot, APath: string): string;
+
+    // Returns True when the file contains binary data or cannot be inspected
+    class function IsBinaryFile(const AFileName: string): boolean;
   end;
 
 implementation
@@ -1463,6 +1469,37 @@ begin
     DeleteEntry(OldAppName);
   end;
   {$ENDIF}
+end;
+
+class function TOS.RelativeToRoot(const ARoot, APath: string): string;
+begin
+  if Pos(LowerCase(IncludeTrailingPathDelimiter(ARoot)), LowerCase(APath)) = 1 then
+    Result := Copy(APath, Length(ARoot) + 1, MaxInt)
+  else
+    Result := APath;
+end;
+
+class function TOS.IsBinaryFile(const AFileName: string): boolean;
+var
+  Stream: TFileStream;
+  Buffer: array of byte = nil;
+  ReadCount, I: integer;
+begin
+  Result := False;
+  try
+    Stream := TFileStream.Create(AFileName, fmOpenRead or fmShareDenyNone);
+    try
+      SetLength(Buffer, 4096);
+      ReadCount := Stream.Read(Buffer[0], Length(Buffer));
+      for I := 0 to ReadCount - 1 do
+        if Buffer[I] = 0 then
+          Exit(True);
+    finally
+      Stream.Free;
+    end;
+  except
+    Result := True;
+  end;
 end;
 
 end.

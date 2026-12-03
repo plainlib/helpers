@@ -39,6 +39,9 @@ type
   { TStringExHelper }
 
   TStringHelperEx = type helper(TStringHelper) for string
+    // Returns True for drive-absolute (D:...) or root-absolute (\... or /...) paths
+    function IsPathAbsolute: boolean;
+
     // Converts a hex color string (e.g. '#RRGGBB' or 'RRGGBB') to a TColor value.
     function ToColor: TColor;
 
@@ -60,8 +63,20 @@ type
     // Truncates a UTF-8 string by measuring the actual encoded length of each character, then returns the raw UTF-8 prefix.
     function Utf8TruncateWithEncoding(MaxBytes: integer; Encode: boolean): string;
 
+    // Returns the byte position before the previous character, UTF-8 aware
+    function Utf8PrevPos(APos: integer): integer;
+
+    // Returns the position of the next UTF-8 character based on its leading byte
+    function Utf8NextPos(APos: integer): integer;
+
+    // Returns the number of UTF-8 characters in a string, accounting for multi-byte sequences
+    function Utf8CharCount: integer;
+
     // Returns True if the trimmed string starts with '{' or '[', indicating a possible JSON object or array.
     function IsJson: boolean;
+
+    // Converts a string to JSON and releases the temporary object
+    function ToJSON: string;
 
     // Removes empty string fields from a JSON object (especially inside "params" and "lang") or empty URL parameters.
     function RemoveEmptyParams: string;
@@ -71,9 +86,6 @@ type
 
     // Saves the string to a temporary file and opens it with the default text editor.
     procedure OpenStringInTextEditor;
-
-    // Returns the string without its trailing line break (CRLF, LF or CR), if present.
-    function RemoveTrailingLineBreak: string;
 
     // Extracts a text sample of at most MaxLen characters, trying to break at a sentence end or space.
     function ExtractTextSample(MaxLen: integer = 500): string;
@@ -123,8 +135,17 @@ type
     // Removes all spaces and trims the result
     function RemoveSpaceChar: string;
 
+    // Returns the string without its trailing line break (CRLF, LF or CR), if present.
+    function RemoveTrailingLineBreak: string;
+
     // Replaces any line breaks with the HTML <br> tag
     function ReplaceLineBreaks(Value: string = BrTag): string;
+
+    // Returns the first line break sequence found in the text
+    function DetectTextLineBreak: string;
+
+    // Converts line breaks to the specified format
+    function NormalizeTextLineBreaks(const ALineBreak: string): string;
 
     // Removes up to MaxSpaces leading spaces
     function TrimLeadingSpaces(MaxSpaces: integer = 1): string;
@@ -211,7 +232,7 @@ type
     // Decode HTML entities back to characters.
     function HtmlDecode: string;
 
-    // Percent-encode the string for safe URL inclusion.
+    // Percent-encode the string according to RFC 3986.
     function UrlEncode: string;
 
     // Decode a percent-encoded URL string.
@@ -233,6 +254,31 @@ type
 
     // Compares strings ignoring differences in line ending format.
     function EqualNormalized(const AValue: string; ACaseSensitive: boolean = True): boolean;
+
+    // Decodes &#NNN; and &#xHH; entities to UTF-8 bytes
+    function DecodeNumericEntities: string;
+
+    // Strips HTML tags, script and style blocks, decodes common entities
+    function StripHtmlTags: string;
+  end;
+
+  {TRawByteStringHelper}
+
+  TRawByteStringHelper = type helper for rawbytestring
+    // Validates a UTF-8 byte sequence, rejecting invalid, truncated, overlong and out-of-range encodings
+    function IsValidUTF8: boolean;
+
+    // Returns True for drive-absolute (D:...) or root-absolute (\... or /...) paths
+    function IsPathAbsolute: boolean;
+
+    // Returns the byte position before the previous character, UTF-8 aware
+    function Utf8PrevPos(APos: integer): integer;
+
+    // Returns the position of the next UTF-8 character based on its leading byte
+    function Utf8NextPos(APos: integer): integer;
+
+    // Returns the number of UTF-8 characters in a string, accounting for multi-byte sequences
+    function Utf8CharCount: integer;
   end;
 
   { TCaptionHelper }
@@ -250,6 +296,12 @@ type
 // Searches backwards for SubStr in S starting at Offset; returns 1-based position or 0 if not found.
 function PosExReverse(const SubStr, S: unicodestring; Offset: SizeInt = -1): SizeInt;
 
+// Returns position of ASubstr in AText starting at AStart, or 0 when not found
+function PosFrom(const ASubstr, AText: string; AStart: integer): integer;
+
+// Returns UTF-8 bytes tagged with CP_UTF8 to avoid implicit recoding
+function WideCharToUtf8(const C: widechar): rawbytestring;
+
 // Returns the longest string from an array of strings.
 function LongestString(const Values: TStringArray; MinLength: integer = 0): string;
 
@@ -264,6 +316,12 @@ function FloatToString(Value: double): string;
 
 // Converts a floating point value to its string representation using the provided TFormatSettings.
 function FloatToString(Value: double; FS: TFormatSettings): string;
+
+// Formats milliseconds as a compact duration
+function FormatElapsed(AMilliseconds: QWord): string;
+
+// Returns the Levenshtein edit distance between two strings
+function LevenshteinDistance(const S1, S2: string): integer;
 
 implementation
 
@@ -302,6 +360,29 @@ begin
       end;
     end;
   end;
+end;
+
+function PosFrom(const ASubstr, AText: string; AStart: integer): integer;
+var
+  Partial: string;
+begin
+  if AStart < 1 then
+    AStart := 1;
+  if AStart > Length(AText) then
+    Exit(0);
+  Partial := Copy(AText, AStart, MaxInt);
+  Result := Pos(ASubstr, Partial);
+  if Result > 0 then
+    Result := Result + AStart - 1;
+end;
+
+function WideCharToUtf8(const C: widechar): rawbytestring;
+var
+  U: unicodestring;
+begin
+  U := C;
+  Result := UTF8Encode(U);
+  SetCodePage(Result, CP_UTF8, False);
 end;
 
 function LongestString(const Values: TStringArray; MinLength: integer = 0): string;
@@ -372,9 +453,85 @@ begin
   Result := FloatToStr(Value, FS);
 end;
 
+function FormatElapsed(AMilliseconds: QWord): string;
+var
+  Seconds: QWord;
+  Minutes: QWord;
+  Hours: QWord;
+  Fraction: QWord;
+begin
+  Seconds := AMilliseconds div 1000;
+  Fraction := (AMilliseconds mod 1000) div 10;
+  Minutes := Seconds div 60;
+  Hours := Minutes div 60;
+
+  if Hours > 0 then
+    Result := Format('%s:%s:%s', [IntToStr(Hours).PadLeft(2, '0'), IntToStr(Minutes mod 60).PadLeft(2, '0'),
+      IntToStr(Seconds mod 60).PadLeft(2, '0')])
+  else if Minutes > 0 then
+    Result := Format('%s:%s', [IntToStr(Minutes).PadLeft(2, '0'), IntToStr(Seconds mod 60).PadLeft(2, '0')])
+  else
+    Result := IntToStr(Seconds) + '.' + IntToStr(Fraction).PadLeft(2, '0') + 's';
+end;
+
+function LevenshteinDistance(const S1, S2: string): integer;
+var
+  I, J, Diag, Up, Left, Best: integer;
+  Prev, Cur: array of integer;
+begin
+  if Length(S1) = 0 then
+    Exit(Length(S2));
+  if Length(S2) = 0 then
+    Exit(Length(S1));
+  Prev := nil;
+  Cur := nil;
+  SetLength(Prev, Length(S2) + 1);
+  SetLength(Cur, Length(S2) + 1);
+  for J := 0 to Length(S2) do
+    Prev[J] := J;
+  for I := 1 to Length(S1) do
+  begin
+    Cur[0] := I;
+    for J := 1 to Length(S2) do
+    begin
+      if S1[I] = S2[J] then
+        Cur[J] := Prev[J - 1]
+      else
+      begin
+        Diag := Prev[J - 1];
+        Up := Prev[J];
+        Left := Cur[J - 1];
+        Best := Diag;
+        if Up < Best then
+          Best := Up;
+        if Left < Best then
+          Best := Left;
+        Cur[J] := Best + 1;
+      end;
+    end;
+    // Swap rows without reallocating, Prev becomes the finished Cur
+    for J := 0 to Length(S2) do
+    begin
+      Left := Prev[J];
+      Prev[J] := Cur[J];
+      Cur[J] := Left;
+    end;
+  end;
+  Result := Prev[Length(S2)];
+end;
+
 {%EndRegion}
 
 {%Region -fold StringExHelper}
+
+function TStringHelperEx.IsPathAbsolute: boolean;
+begin
+  {$IFDEF WINDOWS}
+  if (System.Length(Self) >= 2) and (Self[2] = ':') then
+    Exit(True);
+  {$ENDIF}
+  Result := (System.Length(Self) >= 1) and ((Self[1] = PathDelim) or (Self[1] = '/'));
+end;
 
 function TStringHelperEx.ToColor: TColor;
 var
@@ -663,6 +820,39 @@ begin
     SetString(Result, startPtr, p - startPtr);
 end;
 
+function TStringHelperEx.Utf8PrevPos(APos: integer): integer;
+begin
+  Result := APos - 1;
+  while (Result > 0) and ((byte(Self[Result + 1]) and $C0) = $80) do
+    Dec(Result);
+end;
+
+function TStringHelperEx.Utf8NextPos(APos: integer): integer;
+var
+  C: byte;
+begin
+  if (APos < 1) or (APos > System.Length(Self)) then
+    Exit(APos);
+  C := byte(Self[APos]);
+  if C < $80 then Exit(APos + 1);
+  if C < $E0 then Exit(APos + 2);
+  if C < $F0 then Exit(APos + 3);
+  Result := APos + 4;
+end;
+
+function TStringHelperEx.Utf8CharCount: integer;
+var
+  I: integer;
+begin
+  Result := 0;
+  I := 1;
+  while I <= System.Length(Self) do
+  begin
+    I := Self.Utf8NextPos(I);
+    Inc(Result);
+  end;
+end;
+
 function TStringHelperEx.IsJson: boolean;
 var
   Trimmed: string;
@@ -676,6 +866,18 @@ begin
   Trimmed := Trimmed.TrimRight;
   Result := ((Trimmed[1] = '{') and (Trimmed[System.Length(Trimmed)] = '}')) or ((Trimmed[1] = '[') and
     (Trimmed[System.Length(Trimmed)] = ']'));
+end;
+
+function TStringHelperEx.ToJSON: string;
+var
+  JsonString: TJSONString;
+begin
+  JsonString := TJSONString.Create(Self);
+  try
+    Result := JsonString.AsJSON;
+  finally
+    JsonString.Free;
+  end;
 end;
 
 function TStringHelperEx.RemoveEmptyParams: string;
@@ -784,15 +986,6 @@ begin
 
   // open with associated editor
   OpenDocument(FileName);
-end;
-
-function TStringHelperEx.RemoveTrailingLineBreak: string;
-begin
-  Result := Self;
-  if (Result.Length >= 2) and (System.Copy(Result, Result.Length - 1, 2) = sLineBreak) then
-    Result := System.Copy(Result, 1, Result.Length - 2)
-  else if (Result.Length >= 1) and ((Result[Result.Length] = LF) or (Result[Result.Length] = CR)) then
-    Result := System.Copy(Result, 1, Result.Length - 1);
 end;
 
 function TStringHelperEx.ExtractTextSample(MaxLen: integer = 500): string;
@@ -1129,6 +1322,15 @@ begin
   Result := Self.Replace(SpaceChar, string.empty).Trim;
 end;
 
+function TStringHelperEx.RemoveTrailingLineBreak: string;
+begin
+  Result := Self;
+  if (Result.Length >= 2) and (System.Copy(Result, Result.Length - 1, 2) = sLineBreak) then
+    Result := System.Copy(Result, 1, Result.Length - 2)
+  else if (Result.Length >= 1) and ((Result[Result.Length] = LF) or (Result[Result.Length] = CR)) then
+    Result := System.Copy(Result, 1, Result.Length - 1);
+end;
+
 function TStringHelperEx.ReplaceLineBreaks(Value: string = BrTag): string;
 var
   ResultStr: string;
@@ -1137,6 +1339,43 @@ begin
   ResultStr := StringReplace(ResultStr, CR, Value, [rfReplaceAll]);
   ResultStr := StringReplace(ResultStr, LF, Value, [rfReplaceAll]);
   Result := ResultStr;
+end;
+
+function TStringHelperEx.DetectTextLineBreak: string;
+var
+  I: integer;
+begin
+  Result := LineEnding;
+
+  I := 1;
+  while I <= System.Length(Self) do
+  begin
+    if Self[I] = #13 then
+    begin
+      if (I < System.Length(Self)) and (Self[I + 1] = #10) then
+        Result := #13#10
+      else
+        Result := #13;
+      Exit;
+    end;
+
+    if Self[I] = #10 then
+    begin
+      Result := #10;
+      Exit;
+    end;
+
+    Inc(I);
+  end;
+end;
+
+function TStringHelperEx.NormalizeTextLineBreaks(const ALineBreak: string): string;
+begin
+  Result := StringReplace(Self, #13#10, #10, [rfReplaceAll]);
+  Result := StringReplace(Result, #13, #10, [rfReplaceAll]);
+
+  if ALineBreak <> #10 then
+    Result := StringReplace(Result, #10, ALineBreak, [rfReplaceAll]);
 end;
 
 function TStringHelperEx.TrimLeadingSpaces(MaxSpaces: integer = 1): string;
@@ -1698,6 +1937,8 @@ var
         ACode := ((B1 and $0F) shl 12) or ((B2 and $3F) shl 6) or (B3 and $3F);
       4:
         ACode := ((B1 and $07) shl 18) or ((B2 and $3F) shl 12) or ((B3 and $3F) shl 6) or (B4 and $3F);
+      else
+        ;
     end;
 
     Result := True;
@@ -2029,19 +2270,36 @@ begin
 end;
 
 function TStringHelperEx.UrlEncode: string;
+const
+  HEX = '0123456789ABCDEF';
 var
-  i: integer;
-  c: char;
+  I, P: integer;
+  C: byte;
 begin
-  Result := '';
-  for i := 1 to System.Length(Self) do
+  Result := string.Empty;
+  SetLength(Result, System.Length(Self) * 3);
+  P := 1;
+
+  for I := 1 to System.Length(Self) do
   begin
-    c := Self[i];
-    if c in ['A'..'Z', 'a'..'z', '0'..'9', '-', '_', '.', '~'] then
-      Result := Result + c
+    C := byte(Self[I]);
+
+    if ((C >= Ord('a')) and (C <= Ord('z'))) or ((C >= Ord('A')) and (C <= Ord('Z'))) or
+      ((C >= Ord('0')) and (C <= Ord('9'))) or (C in [Ord('-'), Ord('_'), Ord('.'), Ord('~')]) then
+    begin
+      Result[P] := char(C);
+      Inc(P);
+    end
     else
-      Result := Result + '%' + SysUtils.IntToHex(Ord(c), 2);
+    begin
+      Result[P] := '%';
+      Result[P + 1] := HEX[(C shr 4) + 1];
+      Result[P + 2] := HEX[(C and $0F) + 1];
+      Inc(P, 3);
+    end;
   end;
+
+  SetLength(Result, P - 1);
 end;
 
 function TStringHelperEx.UrlDecode: string;
@@ -2139,6 +2397,254 @@ begin
     Result := S1 = S2
   else
     Result := SameText(S1, S2);
+end;
+
+function TStringHelperEx.DecodeNumericEntities: string;
+var
+  I, EndPos, Code: integer;
+  Hex: boolean;
+  NumStr: string;
+begin
+  Result := '';
+  I := 1;
+  while I <= System.Length(Self) do
+  begin
+    if (Self[I] = '&') and (I < System.Length(Self)) and (Self[I + 1] = '#') then
+    begin
+      EndPos := PosFrom(';', Self, I + 2);
+      if (EndPos > 0) and (EndPos - I <= 10) then
+      begin
+        NumStr := System.Copy(Self, I + 2, EndPos - I - 2);
+        Hex := False;
+        if (System.Length(NumStr) > 0) and ((NumStr[1] = 'x') or (NumStr[1] = 'X')) then
+        begin
+          Hex := True;
+          Delete(NumStr, 1, 1);
+        end;
+        if Hex then
+          Code := StrToIntDef('$' + NumStr, -1)
+        else
+          Code := StrToIntDef(NumStr, -1);
+        if (Code > 0) and (Code < $110000) then
+        begin
+          if Code < $80 then
+            Result := Result + Chr(Code)
+          else if Code < $800 then
+            Result := Result + Chr($C0 or (Code shr 6)) + Chr($80 or (Code and $3F))
+          else if Code < $10000 then
+            Result := Result + Chr($E0 or (Code shr 12)) + Chr($80 or ((Code shr 6) and $3F)) + Chr($80 or (Code and $3F))
+          else
+            Result := Result + Chr($F0 or (Code shr 18)) + Chr($80 or ((Code shr 12) and $3F)) +
+              Chr($80 or ((Code shr 6) and $3F)) + Chr($80 or (Code and $3F));
+          I := EndPos + 1;
+          Continue;
+        end;
+      end;
+    end;
+    Result := Result + Self[I];
+    Inc(I);
+  end;
+end;
+
+function TStringHelperEx.StripHtmlTags: string;
+var
+  I: integer;
+  LowerHtml: string;
+  InSkip: boolean;
+
+// Skips the current element until its closing tag
+  function SkipUntilClosing(const AOpenTag, ACloseTag: string): boolean;
+  var
+    ClosePos, EndPos: integer;
+  begin
+    Result := False;
+    if System.Copy(LowerHtml, I, System.Length(AOpenTag)) <> AOpenTag then
+      Exit;
+    ClosePos := PosFrom(ACloseTag, LowerHtml, I);
+    if ClosePos = 0 then
+      Exit;
+    EndPos := PosFrom('>', Self, ClosePos);
+    if EndPos = 0 then
+      EndPos := System.Length(Self);
+    I := EndPos + 1;
+    Result := True;
+  end;
+
+  // Ensures Result ends with a newline before appending more text
+  procedure EnsureNewline;
+  begin
+    if (Result <> '') and (Result[System.Length(Result)] <> #10) then
+      Result := Result + #10;
+  end;
+
+var
+  TagEnd: integer;
+  IsBrTag, IsBlockTag: boolean;
+begin
+  Result := '';
+  LowerHtml := LowerCase(Self);
+  I := 1;
+  InSkip := False;
+  while I <= System.Length(Self) do
+  begin
+    if Self[I] = '<' then
+    begin
+      InSkip := SkipUntilClosing('<script', '</script');
+      if InSkip then
+        Continue;
+      InSkip := SkipUntilClosing('<style', '</style');
+      if InSkip then
+        Continue;
+
+      // Classify block-level tags that should become newlines
+      TagEnd := PosFrom('>', Self, I);
+      IsBrTag := (System.Copy(LowerHtml, I, 3) = '<br') and (TagEnd > 0);
+      IsBlockTag := (System.Copy(LowerHtml, I, 2) = '<p') or (System.Copy(LowerHtml, I, 3) = '</p') or
+        (System.Copy(LowerHtml, I, 4) = '<div') or (System.Copy(LowerHtml, I, 5) = '</div') or
+        (System.Copy(LowerHtml, I, 3) = '<li') or (System.Copy(LowerHtml, I, 4) = '</li') or
+        (System.Copy(LowerHtml, I, 2) = '<h1') or (System.Copy(LowerHtml, I, 3) = '</h1') or
+        (System.Copy(LowerHtml, I, 2) = '<h2') or (System.Copy(LowerHtml, I, 3) = '</h2') or
+        (System.Copy(LowerHtml, I, 2) = '<h3') or (System.Copy(LowerHtml, I, 3) = '</h3') or
+        (System.Copy(LowerHtml, I, 4) = '<ul>') or (System.Copy(LowerHtml, I, 5) = '</ul>') or
+        (System.Copy(LowerHtml, I, 4) = '<ol>') or (System.Copy(LowerHtml, I, 5) = '</ol>');
+      if IsBrTag then
+        EnsureNewline
+      else if IsBlockTag then
+      begin
+        EnsureNewline;
+
+        // Opening tags like <p class=...> are safe to skip
+        if TagEnd > 0 then
+        begin
+          I := TagEnd + 1;
+          Continue;
+        end;
+      end;
+      if TagEnd > 0 then
+      begin
+        I := TagEnd + 1;
+        Continue;
+      end;
+    end;
+    Result := Result + Self[I];
+    Inc(I);
+  end;
+
+  // Normalize line endings, keep newlines
+  Result := StringReplace(Result, #13#10, #10, [rfReplaceAll]);
+  Result := StringReplace(Result, #13, #10, [rfReplaceAll]);
+
+  // Collapse runs of spaces and tabs only, newlines stay intact
+  while Pos('  ', Result) > 0 do
+    Result := StringReplace(Result, '  ', ' ', [rfReplaceAll]);
+  while Pos(#9, Result) > 0 do
+    Result := StringReplace(Result, #9, ' ', [rfReplaceAll]);
+
+  // Collapse repeated blank lines
+  while Pos(#10#10#10, Result) > 0 do
+    Result := StringReplace(Result, #10#10#10, #10#10, [rfReplaceAll]);
+
+  // Decode numeric entities before named ones
+  Result := Result.DecodeNumericEntities;
+
+  // Decode common named entities
+  Result := StringReplace(Result, '&amp;', '&', [rfReplaceAll]);
+  Result := StringReplace(Result, '&lt;', '<', [rfReplaceAll]);
+  Result := StringReplace(Result, '&gt;', '>', [rfReplaceAll]);
+  Result := StringReplace(Result, '&quot;', '"', [rfReplaceAll]);
+  Result := StringReplace(Result, '&#39;', '''', [rfReplaceAll]);
+  Result := StringReplace(Result, '&apos;', '''', [rfReplaceAll]);
+  Result := StringReplace(Result, '&nbsp;', ' ', [rfReplaceAll]);
+end;
+
+{%EndRegion}
+
+{%Region -fold RawByteStringHelper}
+
+function TRawByteStringHelper.IsValidUTF8: boolean;
+var
+  I, N, J: SizeInt;
+  B, B2: byte;
+begin
+  Result := False;
+  I := 1;
+
+  while I <= Length(Self) do
+  begin
+    B := Ord(Self[I]);
+
+    if B <= $7F then
+      N := 1
+    else if (B >= $C2) and (B <= $DF) then
+      N := 2
+    else if (B >= $E0) and (B <= $EF) then
+      N := 3
+    else if (B >= $F0) and (B <= $F4) then
+      N := 4
+    else
+      Exit;
+
+    if I + N - 1 > Length(Self) then
+      Exit;
+
+    for J := 1 to N - 1 do
+    begin
+      B2 := Ord(Self[I + J]);
+
+      if (B2 and $C0) <> $80 then
+        Exit;
+
+      if (J = 1) and (((B = $E0) and (B2 < $A0)) or ((B = $ED) and (B2 >= $A0)) or ((B = $F0) and (B2 < $90)) or
+        ((B = $F4) and (B2 > $8F))) then
+        Exit;
+    end;
+
+    Inc(I, N);
+  end;
+
+  Result := True;
+end;
+
+function TRawByteStringHelper.IsPathAbsolute: boolean;
+begin
+  {$IFDEF WINDOWS}
+  if (System.Length(Self) >= 2) and (Self[2] = ':') then
+    Exit(True);
+  {$ENDIF}
+  Result := (System.Length(Self) >= 1) and ((Self[1] = PathDelim) or (Self[1] = '/'));
+end;
+
+function TRawByteStringHelper.Utf8PrevPos(APos: integer): integer;
+begin
+  Result := APos - 1;
+  while (Result > 0) and ((byte(Self[Result + 1]) and $C0) = $80) do
+    Dec(Result);
+end;
+
+function TRawByteStringHelper.Utf8NextPos(APos: integer): integer;
+var
+  C: byte;
+begin
+  if (APos < 1) or (APos > System.Length(Self)) then
+    Exit(APos);
+  C := byte(Self[APos]);
+  if C < $80 then Exit(APos + 1);
+  if C < $E0 then Exit(APos + 2);
+  if C < $F0 then Exit(APos + 3);
+  Result := APos + 4;
+end;
+
+function TRawByteStringHelper.Utf8CharCount: integer;
+var
+  I: integer;
+begin
+  Result := 0;
+  I := 1;
+  while I <= System.Length(Self) do
+  begin
+    I := Self.Utf8NextPos(I);
+    Inc(Result);
+  end;
 end;
 
 {%EndRegion}
