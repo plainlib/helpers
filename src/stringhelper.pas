@@ -320,6 +320,9 @@ function FloatToString(Value: double; FS: TFormatSettings): string;
 // Formats milliseconds as a compact duration
 function FormatElapsed(AMilliseconds: QWord): string;
 
+// Converts a byte count to a human-readable string using KB, MB, or GB units
+function BytesToHuman(const B: int64): string;
+
 // Returns the Levenshtein edit distance between two strings
 function LevenshteinDistance(const S1, S2: string): integer;
 
@@ -472,6 +475,18 @@ begin
     Result := Format('%s:%s', [IntToStr(Minutes).PadLeft(2, '0'), IntToStr(Seconds mod 60).PadLeft(2, '0')])
   else
     Result := IntToStr(Seconds) + '.' + IntToStr(Fraction).PadLeft(2, '0') + 's';
+end;
+
+function BytesToHuman(const B: int64): string;
+begin
+  if B >= int64(1024) * 1024 * 1024 then
+    Result := FormatFloat('0.00', B / (1024.0 * 1024 * 1024)) + ' GB'
+  else if B >= 1024 * 1024 then
+    Result := FormatFloat('0.00', B / (1024.0 * 1024)) + ' MB'
+  else if B >= 1024 then
+    Result := FormatFloat('0.00', B / 1024.0) + ' KB'
+  else
+    Result := IntToStr(B) + ' B';
 end;
 
 function LevenshteinDistance(const S1, S2: string): integer;
