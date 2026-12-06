@@ -405,7 +405,7 @@ begin
     BtnOK.Default := True; // Triggers on Enter key
     BtnOK.Width := InputForm.Scale96ToForm(75);
     BtnOK.Height := InputForm.Scale96ToForm(25);
-    BtnOK.Top := InputEdit.Top + InputEdit.Height + InputForm.Scale96ToForm(12);
+    BtnOK.Top := InputEdit.Top + InputEdit.Height + InputForm.Scale96ToForm(16);
     BtnOK.Left := InputForm.ClientWidth - (BtnOK.Width * 2) - InputForm.Scale96ToForm(18);
 
     // Create the Cancel button next to OK
@@ -502,7 +502,7 @@ begin
     BtnOK.Default := True; // Triggers on Enter key
     BtnOK.Width := InputForm.Scale96ToForm(75);
     BtnOK.Height := InputForm.Scale96ToForm(25);
-    BtnOK.Top := InputCombo.Top + InputCombo.Height + InputForm.Scale96ToForm(12);
+    BtnOK.Top := InputCombo.Top + InputCombo.Height + InputForm.Scale96ToForm(16);
     BtnOK.Left := InputForm.ClientWidth - (BtnOK.Width * 2) - InputForm.Scale96ToForm(18);
 
     // Create the Cancel button next to OK
@@ -608,7 +608,7 @@ begin
     InputList.BorderSpacing.Left := InputForm.Scale96ToForm(12);
     InputList.BorderSpacing.Right := InputForm.Scale96ToForm(12);
     // Bottom margin reserves the vertical space occupied by the buttons plus a small gap
-    InputList.BorderSpacing.Bottom := InputForm.Scale96ToForm(12) + InputForm.Scale96ToForm(25) + InputForm.Scale96ToForm(12);
+    InputList.BorderSpacing.Bottom := InputForm.Scale96ToForm(16) + InputForm.Scale96ToForm(25) + InputForm.Scale96ToForm(12);
     InputList.TabOrder := 1;
 
     // Attach the filter helper that keeps check states while filtering
@@ -638,7 +638,7 @@ begin
 
     // Set the initial client height so the list starts with the requested height
     InputForm.ClientHeight := InputForm.Scale96ToForm(12) + PromptLabel.Height + InputForm.Scale96ToForm(6) +
-      FilterEdit.Height + InputForm.Scale96ToForm(6) + AHeight + InputForm.Scale96ToForm(12) + BtnOK.Height +
+      FilterEdit.Height + InputForm.Scale96ToForm(6) + AHeight + InputForm.Scale96ToForm(16) + BtnOK.Height +
       InputForm.Scale96ToForm(12);
 
     // Position the buttons near the bottom-right corner of the initial layout
@@ -786,7 +786,7 @@ begin
       BtnOK.Left := InputForm.ClientWidth - BtnOK.Width - InputForm.Scale96ToForm(12);
 
     // Reserve space for the buttons
-    ValueEditor.BorderSpacing.Bottom := InputForm.Scale96ToForm(12) + BtnOK.Height + InputForm.Scale96ToForm(12);
+    ValueEditor.BorderSpacing.Bottom := InputForm.Scale96ToForm(16) + BtnOK.Height + InputForm.Scale96ToForm(12);
 
     if InputForm.ShowModal = mrOk then
       Result := EditorHelper.CollectValues;
