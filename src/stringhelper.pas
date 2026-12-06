@@ -15,8 +15,6 @@ interface
 uses
   Forms,
   Controls,
-  StdCtrls,
-  CheckLst,
   SysUtils,
   StrUtils,
   Classes,
