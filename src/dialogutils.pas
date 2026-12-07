@@ -716,6 +716,7 @@ begin
     ValueEditor.BorderSpacing.Right := InputForm.Scale96ToForm(12);
     ValueEditor.BorderSpacing.Top := 0;
     ValueEditor.TabOrder := 1;
+    ValueEditor.MouseWheelOption := mwGrid;
 
     // Let the helper manage column widths instead of auto-filling the last column
     ValueEditor.AutoFillColumns := True;
