@@ -260,8 +260,8 @@ type
     function StripHtmlTags: string;
 
     // Returns a shortened preview preserving the beginning and end of the text
-    function Preview(MaxLength:integer): string;
-end;
+    function Preview(MaxLength: integer; FormatJson: boolean = True; NormalizeLineBreaks: boolean = True): string;
+  end;
 
   {TRawByteStringHelper}
 
@@ -2571,23 +2571,98 @@ begin
   Result := StringReplace(Result, '&#39;', '''', [rfReplaceAll]);
   Result := StringReplace(Result, '&apos;', '''', [rfReplaceAll]);
   Result := StringReplace(Result, '&nbsp;', ' ', [rfReplaceAll]);
+
+  // Normalize whitespace around line breaks
+  Result := StringReplace(Result, #9, ' ', [rfReplaceAll]);
+
+  while Pos(' ' + #10, Result) > 0 do
+    Result := StringReplace(Result, ' ' + #10, #10, [rfReplaceAll]);
+
+  while Pos(#10 + ' ', Result) > 0 do
+    Result := StringReplace(Result, #10 + ' ', #10, [rfReplaceAll]);
+
+  // Collapse repeated blank lines
+  while Pos(#10#10#10, Result) > 0 do
+    Result := StringReplace(Result, #10#10#10, #10#10, [rfReplaceAll]);
+
+  Result := SysUtils.Trim(Result);
 end;
 
-function TStringHelperEx.Preview(MaxLength:integer): string;
+function TStringHelperEx.Preview(MaxLength: integer; FormatJson: boolean = True; NormalizeLineBreaks: boolean = True): string;
 var
   TextLength, LeftLength, RightLength: integer;
+  Data: TJSONData;
+  JsonValue: TJSONData;
+  IsJsonText: boolean;
 begin
-  TextLength := UTF8Length(Self);
+  Result := Self;
+  IsJsonText := FormatJson and Self.IsJson;
+
+  // Format valid JSON and extract content or context when available
+  if IsJsonText then
+  begin
+    Data := nil;
+    JsonValue := nil;
+    try
+      try
+        Data := GetJSON(Self);
+
+        if Data.JSONType = jtObject then
+        begin
+          JsonValue := TJSONObject(Data).Find('content');
+
+          if not Assigned(JsonValue) then
+            JsonValue := TJSONObject(Data).Find('context');
+        end;
+
+        if Assigned(JsonValue) and (JsonValue.JSONType = jtString) then
+          Result := JsonValue.AsString
+        else
+          Result := Data.FormatJSON([], 2);
+      except
+        Result := Self;
+        IsJsonText := False;
+      end;
+    finally
+      Data.Free;
+    end;
+  end;
+
+  // Normalize line breaks
+  if NormalizeLineBreaks then
+  begin
+    Result := StringReplace(Result, '\r\n', #10, [rfReplaceAll]);
+    Result := StringReplace(Result, '\r', #10, [rfReplaceAll]);
+    Result := StringReplace(Result, '\n', #10, [rfReplaceAll]);
+    Result := StringReplace(Result, #13#10, #10, [rfReplaceAll]);
+    Result := StringReplace(Result, #13, #10, [rfReplaceAll]);
+    Result := StringReplace(Result, #10, LineEnding, [rfReplaceAll]);
+
+    // Remove whitespace around line breaks
+    Result := StringReplace(Result, #9, ' ', [rfReplaceAll]);
+
+    while Pos(' ' + LineEnding, Result) > 0 do
+      Result := StringReplace(Result, ' ' + LineEnding, LineEnding, [rfReplaceAll]);
+
+    while Pos(LineEnding + ' ', Result) > 0 do
+      Result := StringReplace(Result, LineEnding + ' ', LineEnding, [rfReplaceAll]);
+
+    // Collapse repeated blank lines
+    while Pos(LineEnding + LineEnding + LineEnding, Result) > 0 do
+      Result := StringReplace(Result, LineEnding + LineEnding + LineEnding, LineEnding + LineEnding, [rfReplaceAll]);
+  end;
+
+  TextLength := UTF8Length(Result);
 
   if (MaxLength = 0) or (TextLength <= MaxLength) then
-    Exit(Self);
+    Exit;
 
   // Split the available preview length evenly around the ellipsis
   LeftLength := (MaxLength - 3) div 2;
   RightLength := MaxLength - 3 - LeftLength;
 
-  Result := UTF8Copy(Self, 1, LeftLength) + '...' +
-    UTF8Copy(Self, TextLength - RightLength + 1, RightLength);
+  Result := UTF8Copy(Result, 1, LeftLength) + LineEnding + '...' + LineEnding + UTF8Copy(Result, TextLength -
+    RightLength + 1, RightLength);
 end;
 
 {%EndRegion}
