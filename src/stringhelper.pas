@@ -258,7 +258,10 @@ type
 
     // Strips HTML tags, script and style blocks, decodes common entities
     function StripHtmlTags: string;
-  end;
+
+    // Returns a shortened preview preserving the beginning and end of the text
+    function Preview(MaxLength:integer): string;
+end;
 
   {TRawByteStringHelper}
 
@@ -2568,6 +2571,23 @@ begin
   Result := StringReplace(Result, '&#39;', '''', [rfReplaceAll]);
   Result := StringReplace(Result, '&apos;', '''', [rfReplaceAll]);
   Result := StringReplace(Result, '&nbsp;', ' ', [rfReplaceAll]);
+end;
+
+function TStringHelperEx.Preview(MaxLength:integer): string;
+var
+  TextLength, LeftLength, RightLength: integer;
+begin
+  TextLength := UTF8Length(Self);
+
+  if (MaxLength = 0) or (TextLength <= MaxLength) then
+    Exit(Self);
+
+  // Split the available preview length evenly around the ellipsis
+  LeftLength := (MaxLength - 3) div 2;
+  RightLength := MaxLength - 3 - LeftLength;
+
+  Result := UTF8Copy(Self, 1, LeftLength) + '...' +
+    UTF8Copy(Self, TextLength - RightLength + 1, RightLength);
 end;
 
 {%EndRegion}
