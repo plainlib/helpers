@@ -2661,8 +2661,11 @@ begin
   LeftLength := (MaxLength - 3) div 2;
   RightLength := MaxLength - 3 - LeftLength;
 
-  Result := UTF8Copy(Result, 1, LeftLength) + LineEnding + '...' + LineEnding + UTF8Copy(Result, TextLength -
-    RightLength + 1, RightLength);
+  if Pos(LineEnding, Result) > 0 then
+    Result := UTF8Copy(Result, 1, LeftLength) + LineEnding + '...' + LineEnding + UTF8Copy(Result, TextLength -
+      RightLength + 1, RightLength)
+  else
+    Result := UTF8Copy(Result, 1, LeftLength) + '...' + UTF8Copy(Result, TextLength - RightLength + 1, RightLength);
 end;
 
 {%EndRegion}
