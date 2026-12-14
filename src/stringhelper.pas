@@ -260,7 +260,8 @@ type
     function StripHtmlTags: string;
 
     // Returns a shortened preview preserving the beginning and end of the text
-    function Preview(MaxLength: integer; FormatJson: boolean = True; NormalizeLineBreaks: boolean = True): string;
+    function Preview(MaxLength: integer; FormatJson: boolean = True; NormalizeLineBreaks: boolean = True;
+      NormalizeTabs: boolean = True): string;
   end;
 
   {TRawByteStringHelper}
@@ -1507,7 +1508,7 @@ begin
         else
         {$IFDEF UNIX}
           line := line + #$2591;
-          {$ELSE}
+        {$ELSE}
           line := line + #$2003;
         {$ENDIF}
       end;
@@ -2588,7 +2589,8 @@ begin
   Result := SysUtils.Trim(Result);
 end;
 
-function TStringHelperEx.Preview(MaxLength: integer; FormatJson: boolean = True; NormalizeLineBreaks: boolean = True): string;
+function TStringHelperEx.Preview(MaxLength: integer; FormatJson: boolean = True; NormalizeLineBreaks: boolean = True;
+  NormalizeTabs: boolean = True): string;
 var
   TextLength, LeftLength, RightLength: integer;
   Data: TJSONData;
@@ -2638,9 +2640,11 @@ begin
     Result := StringReplace(Result, #13, #10, [rfReplaceAll]);
     Result := StringReplace(Result, #10, LineEnding, [rfReplaceAll]);
 
-    // Remove whitespace around line breaks
-    Result := StringReplace(Result, #9, ' ', [rfReplaceAll]);
+    // Normalize tabs when requested
+    if NormalizeTabs then
+      Result := StringReplace(Result, #9, ' ', [rfReplaceAll]);
 
+    // Remove whitespace around line breaks
     while Pos(' ' + LineEnding, Result) > 0 do
       Result := StringReplace(Result, ' ' + LineEnding, LineEnding, [rfReplaceAll]);
 
