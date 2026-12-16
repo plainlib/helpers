@@ -689,6 +689,7 @@ begin
     InputForm.Position := poScreenCenter;
     InputForm.BorderStyle := bsSizeable;
     InputForm.Width := AWidth;
+    InputForm.ShowInTaskBar := stAlways;
 
     // Keep the dialog usable when resized
     InputForm.Constraints.MinWidth := InputForm.Scale96ToForm(350);
