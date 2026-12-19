@@ -73,6 +73,9 @@ type
     // Returns True if the trimmed string starts with '{' or '[', indicating a possible JSON object or array.
     function IsJson: boolean;
 
+    // Validates the complete JSON syntax without raising exceptions
+    function IsValidJson: boolean;
+
     // Converts a string to JSON and releases the temporary object
     function ToJSON: string;
 
@@ -883,6 +886,276 @@ begin
   Trimmed := Trimmed.TrimRight;
   Result := ((Trimmed[1] = '{') and (Trimmed[System.Length(Trimmed)] = '}')) or ((Trimmed[1] = '[') and
     (Trimmed[System.Length(Trimmed)] = ']'));
+end;
+
+function TStringHelperEx.IsValidJson: boolean;
+var
+  Position, TextLength: SizeInt;
+
+  function IsDigit(AChar: char): boolean;
+  begin
+    Result := (AChar >= '0') and (AChar <= '9');
+  end;
+
+  procedure SkipWhitespace;
+  begin
+    while Position <= TextLength do
+    begin
+      if not (Self[Position] in [#9, #10, #13, #32]) then
+        Break;
+
+      Inc(Position);
+    end;
+  end;
+
+  function ParseString: boolean;
+  var
+    C: char;
+  begin
+    Result := False;
+
+    if (Position > TextLength) or (Self[Position] <> '"') then
+      Exit;
+
+    Inc(Position);
+
+    while Position <= TextLength do
+    begin
+      C := Self[Position];
+
+      if C = '"' then
+      begin
+        Inc(Position);
+        Exit(True);
+      end;
+
+      if Ord(C) < $20 then
+        Exit;
+
+      if C = '\' then
+      begin
+        Inc(Position);
+
+        if Position > TextLength then
+          Exit;
+
+        C := Self[Position];
+
+        if C = 'u' then
+        begin
+          Inc(Position);
+
+          if Position + 3 > TextLength then
+            Exit;
+
+          if not (Self[Position] in ['0'..'9', 'a'..'f', 'A'..'F']) then
+            Exit;
+
+          if not (Self[Position + 1] in ['0'..'9', 'a'..'f', 'A'..'F']) then
+            Exit;
+
+          if not (Self[Position + 2] in ['0'..'9', 'a'..'f', 'A'..'F']) then
+            Exit;
+
+          if not (Self[Position + 3] in ['0'..'9', 'a'..'f', 'A'..'F']) then
+            Exit;
+
+          Inc(Position, 4);
+          Continue;
+        end;
+
+        if not (C in ['"', '\', '/', 'b', 'f', 'n', 'r', 't']) then
+          Exit;
+      end;
+
+      Inc(Position);
+    end;
+  end;
+
+  function ParseNumber: boolean;
+  begin
+    Result := False;
+
+    if Position > TextLength then
+      Exit;
+
+    if Self[Position] = '-' then
+      Inc(Position);
+
+    if Position > TextLength then
+      Exit;
+
+    if Self[Position] = '0' then
+      Inc(Position)
+    else
+    begin
+      if not (Self[Position] in ['1'..'9']) then
+        Exit;
+
+      while (Position <= TextLength) and IsDigit(Self[Position]) do
+        Inc(Position);
+    end;
+
+    if (Position <= TextLength) and (Self[Position] = '.') then
+    begin
+      Inc(Position);
+
+      if (Position > TextLength) or not IsDigit(Self[Position]) then
+        Exit;
+
+      while (Position <= TextLength) and IsDigit(Self[Position]) do
+        Inc(Position);
+    end;
+
+    if (Position <= TextLength) and (Self[Position] in ['e', 'E']) then
+    begin
+      Inc(Position);
+
+      if (Position <= TextLength) and (Self[Position] in ['+', '-']) then
+        Inc(Position);
+
+      if (Position > TextLength) or not IsDigit(Self[Position]) then
+        Exit;
+
+      while (Position <= TextLength) and IsDigit(Self[Position]) do
+        Inc(Position);
+    end;
+
+    Result := True;
+  end;
+
+  function ParseValue(Depth: integer): boolean;
+  var
+    IsObject: boolean;
+  begin
+    Result := False;
+
+    if Depth > 256 then
+      Exit;
+
+    SkipWhitespace;
+
+    if Position > TextLength then
+      Exit;
+
+    case Self[Position] of
+      '{', '[':
+      begin
+        IsObject := Self[Position] = '{';
+        Inc(Position);
+        SkipWhitespace;
+
+        if IsObject then
+        begin
+          if (Position <= TextLength) and (Self[Position] = '}') then
+          begin
+            Inc(Position);
+            Exit(True);
+          end;
+        end
+        else
+        begin
+          if (Position <= TextLength) and (Self[Position] = ']') then
+          begin
+            Inc(Position);
+            Exit(True);
+          end;
+        end;
+
+        while Position <= TextLength do
+        begin
+          if IsObject then
+          begin
+            if not ParseString then
+              Exit;
+
+            SkipWhitespace;
+
+            if (Position > TextLength) or (Self[Position] <> ':') then
+              Exit;
+
+            Inc(Position);
+          end;
+
+          if not ParseValue(Depth + 1) then
+            Exit;
+
+          SkipWhitespace;
+
+          if Position > TextLength then
+            Exit;
+
+          if IsObject then
+          begin
+            if Self[Position] = '}' then
+            begin
+              Inc(Position);
+              Exit(True);
+            end;
+          end
+          else
+          begin
+            if Self[Position] = ']' then
+            begin
+              Inc(Position);
+              Exit(True);
+            end;
+          end;
+
+          if Self[Position] <> ',' then
+            Exit;
+
+          Inc(Position);
+          SkipWhitespace;
+        end;
+      end;
+
+      '"':
+        Result := ParseString;
+
+      't':
+      begin
+        Result := System.Copy(Self, Position, 4) = 'true';
+        if Result then
+          Inc(Position, 4);
+      end;
+
+      'f':
+      begin
+        Result := System.Copy(Self, Position, 5) = 'false';
+        if Result then
+          Inc(Position, 5);
+      end;
+
+      'n':
+      begin
+        Result := System.Copy(Self, Position, 4) = 'null';
+        if Result then
+          Inc(Position, 4);
+      end;
+
+      '-', '0'..'9':
+        Result := ParseNumber;
+      else
+        ;
+    end;
+  end;
+
+begin
+  Result := False;
+
+  TextLength := System.Length(Self);
+  if TextLength = 0 then
+    Exit;
+
+  Position := 1;
+
+  if not ParseValue(0) then
+    Exit;
+
+  SkipWhitespace;
+
+  Result := Position > TextLength;
 end;
 
 function TStringHelperEx.ToJSON: string;
