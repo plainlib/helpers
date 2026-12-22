@@ -370,7 +370,7 @@ begin
   except
     on E: Exception do
     begin
-      // Handle any exceptions here (optional: log the error)
+      ; // Handle any exceptions here (optional: log the error)
     end;
   end;
 
@@ -517,7 +517,8 @@ begin
 
   {$IFDEF WINDOWS}
   // Retrieve the cached big icon handle (stored in Tag on first call)
-  {$PUSH}{$R-}
+  {$PUSH}
+  {$R-}
   BigIcon := HICON(AForm.Tag);
   if BigIcon = 0 then
   begin
@@ -539,32 +540,32 @@ var
 {$ENDIF}
 begin
   {$IFDEF WINDOWS}
-    // Restore if minimized
-    if IsIconic(AForm.Handle) then
-      ShowWindow(AForm.Handle, SW_RESTORE);
+  // Restore if minimized
+  if IsIconic(AForm.Handle) then
+    ShowWindow(AForm.Handle, SW_RESTORE);
 
-    ForegroundWnd := GetForegroundWindow;
-    if (ForegroundWnd <> 0) and (ForegroundWnd <> AForm.Handle) then
+  ForegroundWnd := GetForegroundWindow;
+  if (ForegroundWnd <> 0) and (ForegroundWnd <> AForm.Handle) then
+  begin
+    ForegroundThreadID := GetWindowThreadProcessId(ForegroundWnd, nil);
+    OurThreadID := GetCurrentThreadId;
+    if ForegroundThreadID <> OurThreadID then
     begin
-      ForegroundThreadID := GetWindowThreadProcessId(ForegroundWnd, nil);
-      OurThreadID := GetCurrentThreadId;
-      if ForegroundThreadID <> OurThreadID then
-      begin
-        // Temporarily attach our input queue to the foreground thread's queue
-        AttachThreadInput(OurThreadID, ForegroundThreadID, True);
-        try
-          // Now we are allowed to place our window above the foreground window
-          SetWindowPos(AForm.Handle, HWND_TOP, 0, 0, 0, 0,
-                       SWP_NOMOVE or SWP_NOSIZE or SWP_NOACTIVATE or SWP_SHOWWINDOW);
-        finally
-          AttachThreadInput(OurThreadID, ForegroundThreadID, False);
-        end;
-        Exit; // all done
+      // Temporarily attach our input queue to the foreground thread's queue
+      AttachThreadInput(OurThreadID, ForegroundThreadID, True);
+      try
+        // Now we are allowed to place our window above the foreground window
+        SetWindowPos(AForm.Handle, HWND_TOP, 0, 0, 0, 0,
+          SWP_NOMOVE or SWP_NOSIZE or SWP_NOACTIVATE or SWP_SHOWWINDOW);
+      finally
+        AttachThreadInput(OurThreadID, ForegroundThreadID, False);
       end;
+      Exit; // all done
     end;
-    // Fallback: foreground window is ours or doesn't exist, just raise normally
-    SetWindowPos(AForm.Handle, HWND_TOP, 0, 0, 0, 0,
-                 SWP_NOMOVE or SWP_NOSIZE or SWP_NOACTIVATE or SWP_SHOWWINDOW);
+  end;
+  // Fallback: foreground window is ours or doesn't exist, just raise normally
+  SetWindowPos(AForm.Handle, HWND_TOP, 0, 0, 0, 0,
+    SWP_NOMOVE or SWP_NOSIZE or SWP_NOACTIVATE or SWP_SHOWWINDOW);
   {$ELSE}
   AForm.BringToFront;
   {$ENDIF}
@@ -581,8 +582,7 @@ begin
   // Cache the version globals as signed integers, they always fit
   Major := integer(Win32MajorVersion);
   Minor := integer(Win32MinorVersion);
-  Result := (Major > AMajor) or
-            ((Major = AMajor) and (Minor >= AMinor));
+  Result := (Major > AMajor) or ((Major = AMajor) and (Minor >= AMinor));
   {$ELSE}
   Result := False;
   {$ENDIF}
@@ -698,9 +698,9 @@ begin
       finally
         {$IFDEF Windows}
         FindClose(SR.FindHandle);
-        {$ELSE}
+    {$ELSE}
         FindClose(SR);
-        {$ENDIF}
+    {$ENDIF}
       end;
     end;
   end;
@@ -752,8 +752,8 @@ begin
   Output := TStringList.Create;
   try
     {$IFDEF Windows}
-        Process.Executable := 'cmd.exe';
-        Process.Parameters.Add('/C chcp'); // Execute the chcp command
+    Process.Executable := 'cmd.exe';
+    Process.Parameters.Add('/C chcp'); // Execute the chcp command
     {$ELSE}
     Process.Executable := '/bin/bash';
     Process.Parameters.Add('-c');
@@ -769,30 +769,30 @@ begin
     if Output.Count > 0 then
     begin
       {$IFDEF Windows}
-        if Pos('866', Output[0]) > 0 then
-          Encoding := 'CP866'           // Russian (Cyrillic)
-        else if Pos('850', Output[0]) > 0 then
-          Encoding := 'CP850'           // Western European
-        else if Pos('437', Output[0]) > 0 then
-          Encoding := 'CP437'           // United States
-        else if Pos('1252', Output[0]) > 0 then
-          Encoding := 'CP1252'          // Western European (Windows)
-        else if Pos('65001', Output[0]) > 0 then
-          Encoding := 'utf-8'           // UTF-8
-        else if Pos('936', Output[0]) > 0 then
-          Encoding := 'GB2312'          // Simplified Chinese
-        else if Pos('950', Output[0]) > 0 then
-          Encoding := 'Big5'            // Traditional Chinese
-        else if Pos('932', Output[0]) > 0 then
-          Encoding := 'Shift-JIS'       // Japanese
-        else if Pos('949', Output[0]) > 0 then
-          Encoding := 'CP949'           // Korean
-        else if Pos('1251', Output[0]) > 0 then
-          Encoding := 'CP1251';         // Cyrillic (Windows)
-      {$ELSE}
+      if Pos('866', Output[0]) > 0 then
+        Encoding := 'CP866'           // Russian (Cyrillic)
+      else if Pos('850', Output[0]) > 0 then
+        Encoding := 'CP850'           // Western European
+      else if Pos('437', Output[0]) > 0 then
+        Encoding := 'CP437'           // United States
+      else if Pos('1252', Output[0]) > 0 then
+        Encoding := 'CP1252'          // Western European (Windows)
+      else if Pos('65001', Output[0]) > 0 then
+        Encoding := 'utf-8'           // UTF-8
+      else if Pos('936', Output[0]) > 0 then
+        Encoding := 'GB2312'          // Simplified Chinese
+      else if Pos('950', Output[0]) > 0 then
+        Encoding := 'Big5'            // Traditional Chinese
+      else if Pos('932', Output[0]) > 0 then
+        Encoding := 'Shift-JIS'       // Japanese
+      else if Pos('949', Output[0]) > 0 then
+        Encoding := 'CP949'           // Korean
+      else if Pos('1251', Output[0]) > 0 then
+        Encoding := 'CP1251';         // Cyrillic (Windows)
+    {$ELSE}
       // For Linux and macOS, check the output of `locale charmap`
       Encoding := Trim(Output[0]);
-      {$ENDIF}
+    {$ENDIF}
     end;
 
     if Encoding <> '' then
@@ -820,9 +820,8 @@ begin
     baseDir := SysUtils.GetEnvironmentVariable('APPDATA');
 
   // Portable mode: settings file or portable marker exists near exe and not in default data directory
-  Result := (FileExists(ConcatPaths([exeDir, SettingsFile])) or
-             FileExists(ConcatPaths([exeDir, 'portable']))) and
-            (ExcludeTrailingPathDelimiter(exeDir) <> ExcludeTrailingPathDelimiter(baseDir));
+  Result := (FileExists(ConcatPaths([exeDir, SettingsFile])) or FileExists(ConcatPaths([exeDir, 'portable']))) and
+    (ExcludeTrailingPathDelimiter(exeDir) <> ExcludeTrailingPathDelimiter(baseDir));
   {$ELSE}
   Result := False;
   {$ENDIF}
@@ -1032,7 +1031,7 @@ begin
           UnZipper.OnDoneStream := @Helper.HandleDoneStream;
           UnZipper.UnZipFiles(FileList);
         except
-          // A corrupt or unreadable archive leaves Result = False
+          ; // A corrupt or unreadable archive leaves Result = False
         end;
       finally
         UnZipper.Free;
