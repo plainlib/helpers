@@ -9,6 +9,10 @@ unit OSUtils;
 {$mode ObjFPC}{$H+}
 {$codepage utf8}
 
+{$IFDEF DARWIN}
+{$modeswitch objectivec2}
+{$ENDIF}
+
 interface
 
 uses
@@ -26,6 +30,7 @@ uses
   Zipper,
   Process,
   Dialogs,
+  FileUtil,
   {$IFDEF WINDOWS}
   Windows,
   Registry,
@@ -35,6 +40,8 @@ uses
   {$ENDIF}
   {$IFDEF MacOS}
   MacOSAll,
+  CocoaAll,
+  CocoaUtils,
   {$ENDIF}
   fpjson,
   jsonparser;
@@ -142,6 +149,9 @@ type
 
     // Opens the file with the default program associated with its type
     class function OpenFile(const AFileName: string): boolean;
+
+    // Opens a file with the default plain text editor
+    class function OpenFileAsText(const AFileName: string): boolean;
 
     // Returns the current UTC timestamp in milliseconds
     class function GetTimestamp: int64; static;
@@ -308,7 +318,7 @@ var
   {$ENDIF}
 
   {$IFDEF Linux}
-  procedure SaveIconFromResources(const ResName, OutputPath: string; ResType: PChar = RT_RCDATA);
+  procedure SaveIconFromResources(const ResName, OutputPath: string; ResType: pchar = RT_RCDATA);
   var
     ResourceStream: TResourceStream;
     FileStream: TFileStream;
@@ -429,11 +439,11 @@ begin
 
     // Update MIME database
     if (FpSystem('xdg-mime install --mode user ' + UserHome + '/.local/share/mime/packages/x-trayslate.xml') = 0) and
-       (FpSystem('xdg-icon-resource install --context mimetypes --size 48 ' + UserHome + '/.local/share/icons/hicolor/48x48/mimetypes/x-taskdoc.png x-taskdoc') = 0) and
-       (FpSystem('update-mime-database ' + UserHome + '/.local/share/mime') = 0) and
-       (FpSystem('gtk-update-icon-cache '+UserHome+'/.local/share/icons/hicolor -f') = 0) and
-       (FpSystem('xdg-desktop-menu install --mode user ' + UserHome + '/.local/share/applications/x-trayslate.desktop') = 0)
-       then
+      (FpSystem('xdg-icon-resource install --context mimetypes --size 48 ' + UserHome +
+      '/.local/share/icons/hicolor/48x48/mimetypes/x-taskdoc.png x-taskdoc') = 0) and
+      (FpSystem('update-mime-database ' + UserHome + '/.local/share/mime') = 0) and
+      (FpSystem('gtk-update-icon-cache ' + UserHome + '/.local/share/icons/hicolor -f') = 0) and
+      (FpSystem('xdg-desktop-menu install --mode user ' + UserHome + '/.local/share/applications/x-trayslate.desktop') = 0) then
     begin
       Result := True; // Indicate success
     end
@@ -1284,6 +1294,360 @@ begin
 
   // OpenDocument uses ShellExecute on Windows, open on macOS and xdg-open on Linux
   Result := OpenDocument(FullPath);
+end;
+
+{$IFDEF WINDOWS}
+function FindExecutableW(lpFile: pwidechar; lpDirectory: pwidechar; lpResult: pwidechar): PtrInt; stdcall;
+  external 'shell32.dll' name 'FindExecutableW';
+{$ENDIF}
+
+{$IFDEF DARWIN}
+type
+  TCFStringRef = Pointer;
+  TCFURLRef = Pointer;
+  TCFAllocatorRef = Pointer;
+  TCFIndex = PtrInt;
+  TCFStringEncoding = cardinal;
+  TLSRolesMask = cardinal;
+
+function CFStringCreateWithCString(Allocator: TCFAllocatorRef; CString: pansichar; Encoding: TCFStringEncoding): TCFStringRef;
+  cdecl; external '/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation' name 'CFStringCreateWithCString';
+
+function CFURLCopyFileSystemPath(URL: TCFURLRef; PathStyle: cardinal): TCFStringRef; cdecl;
+  external '/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation' name 'CFURLCopyFileSystemPath';
+
+function CFStringGetCString(TheString: TCFStringRef; Buffer: pansichar; BufferSize: TCFIndex; Encoding: TCFStringEncoding): boolean;
+  cdecl; external '/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation' name 'CFStringGetCString';
+
+procedure CFRelease(Obj: Pointer); cdecl; external '/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation' name 'CFRelease';
+
+function LSCopyDefaultApplicationURLForContentType(ContentType: TCFStringRef; Roles: TLSRolesMask; ApplicationURL: PPointer): integer;
+  cdecl; external '/System/Library/Frameworks/CoreServices.framework/CoreServices' name 'LSCopyDefaultApplicationURLForContentType';
+{$ENDIF}
+
+class function TOS.OpenFileAsText(const AFileName: string): boolean;
+var
+  FullPath: string;
+  TempFile: string;
+  AppPath: string;
+  TempHandle: TLCLHandle;
+  Proc: TProcess;
+  {$IFDEF LINUX}
+  DesktopID: string;
+  DataDirs: TStringList;
+  SearchDir: string;
+  DataHome: string;
+  I: integer;
+  {$ENDIF}
+  Counter: integer;
+  {$IFDEF WINDOWS}
+  TempFileW: unicodestring;
+  AppPathW: unicodestring;
+  AppBuffer: array[0..MAX_PATH - 1] of widechar;
+  {$ENDIF}
+{$IFDEF DARWIN}
+  ContentType: TCFStringRef;
+  AppURL: TCFURLRef;
+  AppPathRef: TCFStringRef;
+  AppBuffer: array[0..32767] of ansichar;
+{$ENDIF}
+
+  function CreateTempTextFile: boolean;
+  begin
+    Result := False;
+    Counter := 0;
+
+    repeat
+      Inc(Counter);
+
+      TempFile := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'pobatch-' + IntToStr(GetTickCount64) +
+        '-' + IntToStr(Counter) + '.txt';
+
+      TempHandle := FileCreate(TempFile);
+      if TempHandle <> TLCLHandle(-1) then
+      begin
+        FileClose(TempHandle);
+        Result := True;
+        Exit;
+      end;
+    until Counter >= 100;
+  end;
+
+  function ExecuteCapture(const AExecutable: string; const AParameters: array of string; out AOutput: string): boolean;
+  var
+    AProcess: TProcess;
+    AOutputList: TStringList;
+    J: integer;
+  begin
+    Result := False;
+    AOutput := string.Empty;
+
+    AProcess := TProcess.Create(nil);
+    AOutputList := TStringList.Create;
+    try
+      AProcess.Executable := AExecutable;
+
+      for J := Low(AParameters) to High(AParameters) do
+        AProcess.Parameters.Add(AParameters[J]);
+
+      AProcess.Options := [poUsePipes, poWaitOnExit];
+      AProcess.Execute;
+
+      AOutputList.LoadFromStream(AProcess.Output);
+      AOutput := AOutputList.Text;
+
+      Result := AProcess.ExitStatus = 0;
+    finally
+      AOutputList.Free;
+      AProcess.Free;
+    end;
+  end;
+
+  {$IFDEF LINUX}
+  function FindDesktopEntry(const ARootDir: string; const ADesktopID: string): string;
+  var
+    SearchResult: TSearchRec;
+    CurrentPath: string;
+    RelativePath: string;
+  begin
+    Result := string.Empty;
+
+    if FindFirst(IncludeTrailingPathDelimiter(ARootDir) + '*', faAnyFile, SearchResult) <> 0 then
+      Exit;
+
+    try
+      repeat
+        if (SearchResult.Name = '.') or (SearchResult.Name = '..') then
+          Continue;
+
+        CurrentPath := IncludeTrailingPathDelimiter(ARootDir) + SearchResult.Name;
+
+        if (SearchResult.Attr and faDirectory) <> 0 then
+        begin
+          Result := FindDesktopEntry(CurrentPath, ADesktopID);
+          if Result <> string.Empty then
+            Exit;
+        end
+        else if SameText(ExtractFileExt(SearchResult.Name), '.desktop') then
+        begin
+          RelativePath := ExtractRelativePath(IncludeTrailingPathDelimiter(SearchDir), CurrentPath);
+
+          RelativePath := StringReplace(RelativePath, PathDelim, '-', [rfReplaceAll]);
+
+          if SameText(RelativePath, ADesktopID) then
+          begin
+            Result := CurrentPath;
+            Exit;
+          end;
+        end;
+      until FindNext(SearchResult) <> 0;
+    finally
+      FindClose(SearchResult);
+    end;
+  end;
+
+  function GetFileURI(const AFileName: string): string;
+  const
+    HexChars = '0123456789ABCDEF';
+  var
+    UTF8Name: utf8string;
+    C: byte;
+    J: integer;
+  begin
+    Result := 'file://';
+    UTF8Name := utf8string(AFileName);
+
+    for J := 1 to Length(UTF8Name) do
+    begin
+      C := byte(UTF8Name[J]);
+
+      if ((C >= Ord('a')) and (C <= Ord('z'))) or ((C >= Ord('A')) and (C <= Ord('Z'))) or
+        ((C >= Ord('0')) and (C <= Ord('9'))) or (C = Ord('/')) or (C = Ord('-')) or (C = Ord('_')) or
+        (C = Ord('.')) or (C = Ord('~')) then
+        Result := Result + ansichar(C)
+      else
+        Result := Result + '%' + HexChars[(C shr 4) + 1] + HexChars[(C and $0F) + 1];
+    end;
+  end;
+  {$ENDIF}
+begin
+  Result := False;
+  FullPath := ExpandFileName(AFileName);
+  TempFile := string.Empty;
+  AppPath := string.Empty;
+
+  // Validate the original file
+  if (AFileName = string.Empty) or not FileExists(FullPath) then
+    Exit;
+
+  if not CreateTempTextFile then
+    Exit;
+
+  try
+    {$IFDEF WINDOWS}
+    // Resolve the application associated with .txt files
+    TempFileW := UTF8Decode(TempFile);
+
+    if FindExecutableW(pwidechar(TempFileW), nil, @AppBuffer[0]) <= 32 then
+      Exit;
+
+    AppPathW := pwidechar(@AppBuffer[0]);
+    AppPath := UTF8Encode(AppPathW);
+
+    // Open the original file with the resolved application
+    Proc := TProcess.Create(nil);
+    try
+      Proc.Executable := AppPath;
+      Proc.Parameters.Add(FullPath);
+      Proc.Execute;
+      Result := True;
+    finally
+      Proc.Free;
+    end;
+
+    {$ELSE}
+      {$IFDEF LINUX}
+    // Get the default application for plain text
+    if not ExecuteCapture('xdg-mime', ['query', 'default', 'text/plain'], DesktopID) then
+      Exit;
+
+    DesktopID := Trim(DesktopID);
+    if DesktopID = string.Empty then
+      Exit;
+
+    // Search user and system application directories
+    DataDirs := TStringList.Create;
+    try
+      DataHome := SysUtils.GetEnvironmentVariable('XDG_DATA_HOME');
+
+      if DataHome = string.Empty then
+      DataHome := IncludeTrailingPathDelimiter(
+        SysUtils.GetEnvironmentVariable('HOME')
+      ) + '.local/share';
+
+      DataDirs.Add(
+        IncludeTrailingPathDelimiter(DataHome) + 'applications'
+      );
+
+      SearchDir := SysUtils.GetEnvironmentVariable('XDG_DATA_DIRS');
+      if SearchDir = string.Empty then
+        SearchDir := '/usr/local/share:/usr/share';
+
+      ExtractStrings([':'], [], PChar(SearchDir), DataDirs);
+
+      AppPath := string.Empty;
+
+      for I := 0 to DataDirs.Count - 1 do
+      begin
+        SearchDir := IncludeTrailingPathDelimiter(DataDirs[I]);
+
+        if ExtractFileName(ExcludeTrailingPathDelimiter(SearchDir)) <>
+          'applications' then
+          SearchDir := SearchDir + 'applications' + PathDelim;
+
+        if not DirectoryExists(SearchDir) then
+          Continue;
+
+        AppPath := FindDesktopEntry(SearchDir, DesktopID);
+
+        if AppPath <> string.Empty then
+          Break;
+      end;
+    finally
+      DataDirs.Free;
+    end;
+
+    if AppPath = string.Empty then
+      Exit;
+
+    // Launch the selected desktop application with the original file
+    Proc := TProcess.Create(nil);
+    try
+      Proc.Executable := 'gio';
+      Proc.Parameters.Add('launch');
+      Proc.Parameters.Add(AppPath);
+      Proc.Parameters.Add(GetFileURI(FullPath));
+      Proc.Execute;
+      Result := True;
+    finally
+      Proc.Free;
+    end;
+
+      {$ELSE}
+        {$IFDEF DARWIN}
+    // Resolve the default application for plain text through LaunchServices
+    ContentType := nil;
+    AppURL := nil;
+    AppPathRef := nil;
+
+    ContentType := CFStringCreateWithCString(
+      nil,
+      PAnsiChar(UTF8String('public.plain-text')),
+      $08000100
+    );
+
+    if ContentType = nil then
+      Exit;
+
+    try
+      if LSCopyDefaultApplicationURLForContentType(
+        ContentType,
+        $FFFFFFFF,
+        @AppURL
+      ) <> 0 then
+        Exit;
+
+      if AppURL = nil then
+        Exit;
+
+      try
+        AppPathRef := CFURLCopyFileSystemPath(AppURL, 0);
+        if AppPathRef = nil then
+          Exit;
+
+        try
+          if not CFStringGetCString(
+            AppPathRef,
+            @AppBuffer[0],
+            SizeOf(AppBuffer),
+            $08000100
+          ) then
+            Exit;
+
+          AppPath := UTF8String(PAnsiChar(@AppBuffer[0]));
+        finally
+          CFRelease(AppPathRef);
+        end;
+      finally
+        CFRelease(AppURL);
+      end;
+    finally
+      CFRelease(ContentType);
+    end;
+
+    if AppPath = string.Empty then
+      Exit;
+
+    // Open the original file with the resolved application
+    Proc := TProcess.Create(nil);
+    try
+      Proc.Executable := '/usr/bin/open';
+      Proc.Parameters.Add('-a');
+      Proc.Parameters.Add(AppPath);
+      Proc.Parameters.Add(FullPath);
+      Proc.Execute;
+      Result := True;
+    finally
+      Proc.Free;
+    end;
+        {$ENDIF}
+      {$ENDIF}
+    {$ENDIF}
+  finally
+    // Remove the temporary association file
+    if TempFile <> string.Empty then
+      SysUtils.DeleteFile(TempFile);
+  end;
 end;
 
 class function TOS.GetTimestamp: int64;
